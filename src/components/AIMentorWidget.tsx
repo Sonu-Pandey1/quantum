@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useTimetable } from '../hooks/useTimetable';
+import { getStoredTimetableTasks, SCHEDULE } from './EngineCard';
 import { 
   generateMentorTelemetry, 
   getBareMinimumProtocol, 
@@ -36,22 +37,121 @@ export function AIMentorWidget({
   const [floorRunning, setFloorRunning] = useState(false);
   const [floorTimerSeconds, setFloorTimerSeconds] = useState(300); // 5 min default
 
-  // Keep clock refreshed every 30 seconds
+  // Keep clock refreshed every 10 seconds for real-time directive synchronization
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
       setCurrentTimeStr(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     };
     updateTime();
-    const interval = setInterval(updateTime, 30000);
+    const interval = setInterval(updateTime, 10000);
     return () => clearInterval(interval);
   }, []);
 
-  const completionTaskIds = useMemo(() => {
-    return completions.map((c: any) => String(c.task_id || c.id || c));
-  }, [completions]);
+  // Direct timetable schedule synchronization matching EngineCard
+  const [activeSchedule, setActiveSchedule] = useState<any[]>(() => {
+    const stored = getStoredTimetableTasks(userId, state.displayName, state.settings?.timetable);
+    return stored.length > 0 ? stored : (tasks.length > 0 ? tasks : SCHEDULE);
+  });
 
-  // Compute 360-degree Mentor Telemetry
+  useEffect(() => {
+    const handleSync = () => {
+      const stored = getStoredTimetableTasks(userId, state.displayName, state.settings?.timetable);
+      setActiveSchedule(stored.length > 0 ? stored : (tasks.length > 0 ? tasks : SCHEDULE));
+    };
+    handleSync();
+    window.addEventListener('quantum_timetable_updated', handleSync);
+    window.addEventListener('storage', handleSync);
+    return () => {
+      window.removeEventListener('quantum_timetable_updated', handleSync);
+      window.removeEventListener('storage', handleSync);
+    };
+  }, [userId, state.displayName, state.settings?.timetable, tasks]);
+
+  // Today's schedule tasks
+  const todayDow = new Date().getDay();
+  const todayTasks = useMemo(() => {
+    const filtered = activeSchedule.filter((t: any) => 
+      t.dayOfWeek === undefined || t.dayOfWeek === null || t.dayOfWeek === todayDow || t.day_of_week === todayDow
+    );
+    return filtered.length > 0 ? filtered : activeSchedule;
+  }, [activeSchedule, todayDow]);
+
+  // Unified completions scanning all app keys (EngineCard, CommandDeck, TimetableHub)
+  const [allCompletions, setAllCompletions] = useState<string[]>(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const set = new Set<string>();
+    completions.forEach((c: any) => {
+      if (c?.completed !== false && (c?.task_id || c?.id)) set.add(String(c.task_id || c.id));
+    });
+    const execKeys = [
+      `quantum_exec_${userId}_${todayStr}`,
+      `quantum_exec_default_${todayStr}`,
+      `quantum_exec_${todayStr}`,
+      `quantum_daily_completions_${userId}_${todayStr}`,
+      `quantum_daily_completions_default_${todayStr}`,
+      `quantum_daily_completions_${todayStr}`,
+    ];
+    execKeys.forEach(k => {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((item: any) => {
+              if (typeof item === 'string' || typeof item === 'number') set.add(String(item));
+              else if (item?.task_id) set.add(String(item.task_id));
+              else if (item?.id) set.add(String(item.id));
+            });
+          }
+        } catch {}
+      }
+    });
+    return Array.from(set);
+  });
+
+  useEffect(() => {
+    const refreshCompletions = () => {
+      const todayStr = new Date().toISOString().split('T')[0];
+      const set = new Set<string>();
+      completions.forEach((c: any) => {
+        if (c?.completed !== false && (c?.task_id || c?.id)) set.add(String(c.task_id || c.id));
+      });
+      const execKeys = [
+        `quantum_exec_${userId}_${todayStr}`,
+        `quantum_exec_default_${todayStr}`,
+        `quantum_exec_${todayStr}`,
+        `quantum_daily_completions_${userId}_${todayStr}`,
+        `quantum_daily_completions_default_${todayStr}`,
+        `quantum_daily_completions_${todayStr}`,
+      ];
+      execKeys.forEach(k => {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              parsed.forEach((item: any) => {
+                if (typeof item === 'string' || typeof item === 'number') set.add(String(item));
+                else if (item?.task_id) set.add(String(item.task_id));
+                else if (item?.id) set.add(String(item.id));
+              });
+            }
+          } catch {}
+        }
+      });
+      setAllCompletions(Array.from(set));
+    };
+    refreshCompletions();
+    window.addEventListener('quantum_timetable_updated', refreshCompletions);
+    window.addEventListener('storage', refreshCompletions);
+    return () => {
+      window.removeEventListener('quantum_timetable_updated', refreshCompletions);
+      window.removeEventListener('storage', refreshCompletions);
+    };
+  }, [completions, userId]);
+
+  // Compute 360-degree Mentor Telemetry with unified synchronized tasks
   const telemetry: MentorStateTelemetry = useMemo(() => {
     return generateMentorTelemetry({
       levels: state.level,
@@ -60,12 +160,12 @@ export function AIMentorWidget({
       shields: state.settings?.streakShields !== undefined
         ? Number(state.settings.streakShields)
         : Math.min(3, Math.floor(state.streakCount / 7)),
-      tasks,
-      completions: completionTaskIds,
+      tasks: todayTasks,
+      completions: allCompletions,
       userId,
       lastActivityDate: state.lastActivityDate
     });
-  }, [state, tasks, completionTaskIds, userId, currentTimeStr]);
+  }, [state, todayTasks, allCompletions, userId, currentTimeStr]);
 
   // Handle Survival Floor execution
   const activeProtocol = useMemo(() => getBareMinimumProtocol(floorPillar), [floorPillar]);

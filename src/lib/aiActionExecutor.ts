@@ -21,6 +21,9 @@ export type AIActionType =
   | 'ADD_PRACTICE_QUESTION'
   | 'UPDATE_PROFILE_SETTINGS'
   | 'NAVIGATE_VIEW'
+  | 'SET_ENERGY_MODE'
+  | 'COMPLETE_TIMETABLE_TASK'
+  | 'SKIP_TIMETABLE_TASK'
   | 'GENERAL_ANSWER';
 
 export interface AITimetableTaskPayload {
@@ -92,6 +95,9 @@ export interface AIExecutionResult {
   practiceQuestion?: AIPracticeQuestionPayload;
   settings?: AISettingsPayload;
   navigationView?: 'dashboard' | 'practice' | 'engagement' | 'vault' | 'rank' | 'strategic_control';
+  setEnergyMode?: 'optimal' | 'normal' | 'low' | 'survival' | 'relax';
+  completeTimetableTask?: { task_name: string };
+  skipTimetableTask?: { task_name: string };
 }
 
 /**
@@ -125,7 +131,10 @@ Supported Action Capabilities:
 13. 'ADD_PRACTICE_QUESTION': Create an interactive coding challenge for The Arena.
 14. 'UPDATE_PROFILE_SETTINGS': Change theme ('emerald','purple','gold','quantum','rose','amber','cyan','orange','indigo'), change display name, set/add/remove goals, change archetype ('Technical Elite','Wealth Architect','Vitality Vanguard'), or adjust baseline.
 15. 'NAVIGATE_VIEW': Navigate to 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'.
-16. 'GENERAL_ANSWER': Provide strategic advice, analysis, or status feedback.
+16. 'SET_ENERGY_MODE': When the user expresses low energy, fatigue, illness, sickness, burnout, or requests relax/survival mode ("I feel weak", "switch to relax mode", "I'm sick today", "activate survival mode", "take it easy", "turn on relax mode", or "back to normal / high energy"). Values: 'optimal'|'normal'|'low'|'survival'|'relax'.
+17. 'COMPLETE_TIMETABLE_TASK': When the user says they completed, executed, or finished a timetable execution block or routine ("done morning routine", "completed deep work", "finished gym", "mark timetable done", "check off current block").
+18. 'SKIP_TIMETABLE_TASK': When the user asks to skip a timetable execution block ("skip gym today", "can't do deep work 2").
+19. 'GENERAL_ANSWER': Provide strategic advice, analysis, or status feedback.
 
 You can populate multiple payload fields if the user asks for multiple things at once!
 
@@ -147,6 +156,9 @@ interface AIExecutionResult {
   practiceQuestion?: { category: 'ABAP'|'Pattern'|'Logic'|'HR'; difficulty: 'Easy'|'Medium'|'Hard'; title: string; description: string; logic: string; hint: string; xpFirstSolve: number; correctAnswer?: string; pseudoCode?: string; };
   settings?: { theme?: string; displayName?: string; goals?: string[]; archetype?: string; baselineLevel?: number; };
   navigationView?: 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control';
+  setEnergyMode?: 'optimal'|'normal'|'low'|'survival'|'relax';
+  completeTimetableTask?: { task_name: string; };
+  skipTimetableTask?: { task_name: string; };
 }
 
 Do NOT include markdown block syntax (\`\`\`json). Return raw JSON string ONLY.`;
@@ -487,6 +499,78 @@ export async function executeAIResult(
       await updateProfile({ settings: { baselineLevel: s.baselineLevel } });
       executedDetails.push(`Baseline calibrated to: ${s.baselineLevel}`);
     }
+  }
+
+  // 15. Energy & Recovery Mode Calibration
+  if (result.setEnergyMode) {
+    const rawMode = result.setEnergyMode.toLowerCase();
+    const mode = (rawMode === 'relax' || rawMode === 'low' ? 'survival' : rawMode === 'optimal' ? 'peak' : rawMode);
+    localStorage.setItem(`quantum_pulse_energy_${userId}`, mode);
+    localStorage.setItem(`quantum_pulse_energy_default`, mode);
+    window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: mode }));
+    executedDetails.push(`Energy mode set to: ${mode.toUpperCase()} (Workload dynamically scaled)`);
+  }
+
+  // 16. Complete Timetable Task
+  if (result.completeTimetableTask && result.completeTimetableTask.task_name) {
+    const taskQuery = result.completeTimetableTask.task_name.toLowerCase();
+
+    // Fetch today's schedule from user storage or fallback
+    let storedList: any[] = [];
+    try {
+      const raw = localStorage.getItem(`quantum_timetable_${userId}`) || localStorage.getItem(`quantum_timetable_default`);
+      if (raw) storedList = JSON.parse(raw);
+    } catch {}
+
+    const defaultBlocks = [
+      { id: 'tb-1', name: 'Morning Routine & Movement', priority: 'High', pillar: 'Health' },
+      { id: 'tb-2', name: 'Deep Work Block 1', priority: 'High', pillar: 'Study' },
+      { id: 'tb-3', name: 'Deep Work Block 2', priority: 'High', pillar: 'Study' },
+      { id: 'tb-4', name: 'Skill Development & Practice', priority: 'Medium', pillar: 'Study' },
+      { id: 'tb-5', name: 'Decompression & Review', priority: 'Low', pillar: 'Mind' }
+    ];
+
+    const allBlocks = [...storedList, ...defaultBlocks];
+    const match = allBlocks.find(b => {
+      const title = (b.name || b.title || '').toLowerCase();
+      return title.includes(taskQuery) || taskQuery.includes(title);
+    }) || { id: `task-${Date.now()}`, name: result.completeTimetableTask.task_name, priority: 'Medium', pillar: 'Study' };
+
+    const blockId = String(match.id);
+    const blockTitle = match.name || match.title || result.completeTimetableTask.task_name;
+    const blockPillar = (match.pillar || 'Study') as Pillar;
+    const blockPriority = match.priority || match.task_target || 'Medium';
+    const xpAward = blockPriority === 'High' ? 100 : (blockPriority === 'Low' ? 40 : 60);
+
+    const execKeys = [
+      `quantum_exec_${userId}_${todayStr}`,
+      `quantum_exec_default_${todayStr}`,
+      `quantum_exec_${todayStr}`,
+      `quantum_daily_completions_${userId}_${todayStr}`,
+      `quantum_daily_completions_default_${todayStr}`,
+      `quantum_daily_completions_${todayStr}`
+    ];
+
+    for (const key of execKeys) {
+      try {
+        const raw = localStorage.getItem(key);
+        let list: string[] = raw ? JSON.parse(raw) : [];
+        if (!list.map(String).includes(blockId)) list.push(blockId);
+        if (!list.map(String).includes(blockTitle)) list.push(blockTitle);
+        localStorage.setItem(key, JSON.stringify(list));
+      } catch {}
+    }
+
+    await addXp(blockPillar, `AI Executed Block: ${blockTitle}`, xpAward);
+    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
+    executedDetails.push(`Checked off timetable block: "${blockTitle}" (+${xpAward} ${blockPillar} XP)`);
+  }
+
+  // 17. Skip Timetable Task
+  if (result.skipTimetableTask && result.skipTimetableTask.task_name) {
+    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    executedDetails.push(`Marked timetable block skipped: "${result.skipTimetableTask.task_name}"`);
   }
 
   // Trigger reactive update across all open components

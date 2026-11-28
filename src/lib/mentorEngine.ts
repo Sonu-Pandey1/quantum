@@ -92,28 +92,62 @@ export function getActiveBlockStatus(tasks: any[], completions: string[] = []): 
   let next: any | null = null;
   let minDiff = Infinity;
 
-  for (const t of tasks) {
-    const startMin = parseToMinutes(t.start || t.start_time);
-    const dur = Number(t.duration_minutes || t.duration || 45);
-    const endMin = parseToMinutes(t.end || t.end_time, startMin + dur);
+  // Sort tasks chronologically by start time
+  const sorted = [...tasks].sort((a, b) => {
+    const aStart = parseToMinutes(a.start || a.start_time);
+    const bStart = parseToMinutes(b.start || b.start_time);
+    return aStart - bStart;
+  });
 
-    if (currentMinutes >= startMin && currentMinutes < endMin) {
-      current = t;
+  for (const t of sorted) {
+    const startStr = t.start || t.start_time || '09:00';
+    let endStr = t.end || t.end_time;
+    if (!endStr) {
+      const dur = Number(t.duration_minutes || t.duration || 45);
+      const sMin = parseToMinutes(startStr);
+      const eMin = (sMin + dur) % 1440;
+      endStr = `${String(Math.floor(eMin / 60)).padStart(2, '0')}:${String(eMin % 60).padStart(2, '0')}`;
+    }
+
+    const [sH, sM] = startStr.split(':').map(Number);
+    const [eH, eM] = endStr.split(':').map(Number);
+    const startMin = (isNaN(sH) ? 9 : sH) * 60 + (isNaN(sM) ? 0 : sM);
+    let endMin = (isNaN(eH) ? 10 : eH) * 60 + (isNaN(eM) ? 0 : eM);
+
+    let isCurrent = false;
+    if (endMin <= startMin) {
+      // Overnight block (e.g. 20:00 to 22:00 or 23:00 to 06:00)
+      isCurrent = currentMinutes >= startMin || currentMinutes <= endMin;
+    } else {
+      isCurrent = currentMinutes >= startMin && currentMinutes <= endMin;
+    }
+
+    if (isCurrent) {
+      current = { ...t, start: startStr, end: endStr };
       break;
     } else if (startMin > currentMinutes && (startMin - currentMinutes) < minDiff) {
       minDiff = startMin - currentMinutes;
-      next = t;
+      next = { ...t, start: startStr, end: endStr };
     }
   }
 
   if (current) {
-    const startMin = parseToMinutes(current.start || current.start_time);
-    const dur = Number(current.duration_minutes || current.duration || 45);
-    const endMin = parseToMinutes(current.end || current.end_time, startMin + dur);
-    const remaining = Math.max(0, endMin - currentMinutes);
-    const elapsed = Math.max(0, currentMinutes - startMin);
-    const progress = Math.min(100, Math.round((elapsed / Math.max(1, dur)) * 100));
-    const isCompleted = completions.includes(String(current.id));
+    const startMin = parseToMinutes(current.start);
+    let endMin = parseToMinutes(current.end);
+    if (endMin <= startMin) endMin += 1440;
+    const dur = Math.max(1, endMin - startMin);
+
+    const adjustedCurrent = (currentMinutes < startMin && endMin > 1440) ? currentMinutes + 1440 : currentMinutes;
+    const remaining = Math.max(0, endMin - adjustedCurrent);
+    const elapsed = Math.max(0, adjustedCurrent - startMin);
+    const progress = Math.min(100, Math.round((elapsed / dur) * 100));
+
+    const rawId = String(current.id !== undefined ? current.id : '');
+    const cleanId = rawId.replace('task-', '').replace('st-', '').replace('tb-', '');
+    const isCompleted = completions.some(cId => {
+      const cleanCId = String(cId).replace('task-', '').replace('st-', '').replace('tb-', '');
+      return cleanCId === cleanId || cleanCId === rawId || (current.title && String(cId).toLowerCase() === current.title.toLowerCase());
+    });
 
     return {
       currentTask: current,
@@ -126,7 +160,7 @@ export function getActiveBlockStatus(tasks: any[], completions: string[] = []): 
 
   return {
     currentTask: null,
-    nextTask: next || tasks[0],
+    nextTask: next || sorted[0] || null,
     minutesRemaining: 0,
     isCompleted: false,
     blockProgressPercent: 0

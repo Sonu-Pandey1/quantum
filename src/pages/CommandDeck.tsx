@@ -682,10 +682,29 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [energyMode, setEnergyMode] = useState<EnergyMode>(() => {
     return (localStorage.getItem(`quantum_pulse_energy_${uid}`) as EnergyMode) || 'normal';
   });
+  const [showAllInSurvival, setShowAllInSurvival] = useState(false);
 
   useEffect(() => {
     localStorage.setItem(`quantum_pulse_energy_${uid}`, energyMode);
+    localStorage.setItem(`quantum_pulse_energy_default`, energyMode);
+    window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: energyMode }));
   }, [energyMode, uid]);
+
+  useEffect(() => {
+    const handleExternalEnergySync = (e: any) => {
+      const raw = e?.detail || localStorage.getItem(`quantum_pulse_energy_${uid}`) || 'normal';
+      const mode = (raw === 'relax' || raw === 'low' ? 'survival' : raw === 'optimal' ? 'peak' : raw) as EnergyMode;
+      if (mode === 'normal' || mode === 'survival' || mode === 'peak') {
+        setEnergyMode(prev => prev !== mode ? mode : prev);
+      }
+    };
+    window.addEventListener('quantum_energy_mode_changed', handleExternalEnergySync);
+    window.addEventListener('storage', handleExternalEnergySync);
+    return () => {
+      window.removeEventListener('quantum_energy_mode_changed', handleExternalEnergySync);
+      window.removeEventListener('storage', handleExternalEnergySync);
+    };
+  }, [uid]);
 
   // ── Habits State ─────────────────────────────────────────────────────
   const [habits, setHabits] = useState<QuantumHabit[]>(() => {
@@ -1339,19 +1358,36 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     return { completed, total, pct: (completed / total) * 100 };
   }, [habits, habitLogs, todayStr, energyMode]);
 
+  // Dynamic task workload scaling in Survival / Rest Mode (contracts to core non-negotiables)
+  const effectiveTimeline = useMemo(() => {
+    if (energyMode !== 'survival' || showAllInSurvival) return timeline;
+    const highBlocks = timeline.filter(b => b.priority === 'High');
+    return highBlocks.length > 0 ? highBlocks : timeline.slice(0, 2);
+  }, [timeline, energyMode, showAllInSurvival]);
+
+  const deferredTimelineCount = timeline.length - effectiveTimeline.length;
+
+  const effectiveTodos = useMemo(() => {
+    if (energyMode !== 'survival' || showAllInSurvival) return todayTodos;
+    const highTodos = todayTodos.filter(t => t.task_target === 'High');
+    return highTodos.length > 0 ? highTodos : todayTodos.slice(0, 1);
+  }, [todayTodos, energyMode, showAllInSurvival]);
+
+  const deferredTodosCount = todayTodos.length - effectiveTodos.length;
+
   const timelineStats = useMemo(() => {
-    const total = timeline.length;
-    const completed = timeline.filter(b => b.completedDates.includes(todayStr)).length;
+    const total = effectiveTimeline.length;
+    const completed = effectiveTimeline.filter(b => b.completedDates.includes(todayStr)).length;
     const pct = total > 0 ? (completed / total) * 100 : 0;
     return { completed, total, pct };
-  }, [timeline, todayStr]);
+  }, [effectiveTimeline, todayStr]);
 
   const protocolDeckStats = useMemo(() => {
-    const total = todayTodos.length;
-    const completed = todayTodos.filter(t => isTodoDoneToday(t, todayStr)).length;
+    const total = effectiveTodos.length;
+    const completed = effectiveTodos.filter(t => isTodoDoneToday(t, todayStr)).length;
     const pct = total > 0 ? (completed / total) * 100 : 0;
     return { completed, total, pct };
-  }, [todayTodos, todayStr]);
+  }, [effectiveTodos, todayStr]);
 
   // Real combined daily focus (habits + scheduled execution blocks + daily protocol deck tasks)
   const todayFocus = useMemo(() => {
@@ -2230,13 +2266,31 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                 <span>AI Re-Schedule</span>
               </button>
               <span className="text-[9px] font-mono text-zinc-500">
-                {timeline.filter(b => b.completedDates.includes(todayStr)).length}/{timeline.length} done
+                {effectiveTimeline.filter(b => b.completedDates.includes(todayStr)).length}/{effectiveTimeline.length} done
               </span>
             </div>
           </div>
 
+          {energyMode === 'survival' && deferredTimelineCount > 0 && (
+            <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-emerald-300">
+                <ShieldAlert size={14} className="text-emerald-400 shrink-0" />
+                <span>
+                  <strong>Survival Workload Active:</strong> Focused on {effectiveTimeline.length} Core Priority Blocks ({deferredTimelineCount} non-essential blocks deferred for rest).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAllInSurvival(prev => !prev)}
+                className="text-[10px] font-black uppercase text-emerald-400 hover:underline shrink-0"
+              >
+                {showAllInSurvival ? 'Show Core Only' : `Show All ${timeline.length} Blocks`}
+              </button>
+            </div>
+          )}
+
           <div className="space-y-2.5">
-            {timeline.map(block => {
+            {effectiveTimeline.map(block => {
               const done = block.completedDates.includes(todayStr);
               const pCfg = PILLAR_CONFIG[block.pillar] || PILLAR_CONFIG.Study;
               const rawBlockId = block.id.replace('tb-', '');
@@ -2330,7 +2384,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-black uppercase tracking-widest text-zinc-400 flex items-center gap-1.5 opacity-80">
-                <Clock size={13} className="text-primary" /> Today's Protocol Deck Tasks ({todayTodos.length})
+                <Clock size={13} className="text-primary" /> Today's Protocol Deck Tasks ({effectiveTodos.length})
               </span>
               <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-primary/10 border border-primary/20 text-primary">
                 {['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][todayDay]}
@@ -2362,9 +2416,25 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             </div>
           </div>
 
-          {todayTodos.length > 0 ? (
+          {energyMode === 'survival' && deferredTodosCount > 0 && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 font-bold flex items-center justify-between">
+              <span className="text-[10px] flex items-center gap-1.5">
+                <ShieldAlert size={12} className="text-emerald-400" />
+                {deferredTodosCount} Lower-Priority Tasks Deferred (Rest Protocol Active)
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAllInSurvival(prev => !prev)}
+                className="text-[9px] font-black uppercase text-emerald-400 hover:underline"
+              >
+                {showAllInSurvival ? 'Core Only' : 'Show All'}
+              </button>
+            </div>
+          )}
+
+          {effectiveTodos.length > 0 ? (
             <div className="space-y-2.5">
-              {todayTodos.map(todo => {
+              {effectiveTodos.map(todo => {
                 const rec = todo.recurrence || (todo.isOneOff ? 'one-off' : 'weekly');
                 const done = isTodoDoneToday(todo, todayStr);
                 const pCfg = PILLAR_CONFIG[todo.pillar] || PILLAR_CONFIG.Study;

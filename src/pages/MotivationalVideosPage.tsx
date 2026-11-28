@@ -178,10 +178,13 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
 
   // Ensure selected card in gallery scrolls into view when opening reels mode
   useEffect(() => {
-    if (viewMode === 'reels' && videoRefs.current[activeIndex]) {
+    if (viewMode === 'reels') {
       const timer = setTimeout(() => {
-        videoRefs.current[activeIndex]?.scrollIntoView({ behavior: 'auto', block: 'center' });
-      }, 50);
+        const el = videoRefs.current[activeIndex];
+        if (el) {
+          el.scrollIntoView({ behavior: 'auto', block: 'center' });
+        }
+      }, 100);
       return () => clearTimeout(timer);
     }
   }, [viewMode, activeIndex]);

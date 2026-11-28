@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Target, CheckCircle2, AlertTriangle, Image as ImageIcon, X, CheckCircle, SkipForward, Bell, Play } from 'lucide-react';
+import { Target, CheckCircle2, AlertTriangle, Image as ImageIcon, X, CheckCircle, SkipForward, Bell, Play, Moon, Zap } from 'lucide-react';
 import { audio } from '../lib/audio';
 import { notifier } from '../lib/notifications';
 import { supabase } from '../lib/supabaseClient';
@@ -237,6 +237,23 @@ export function EngineCard() {
   const [loading, setLoading] = useState(true);
   const [followWeekendTimetable, setFollowWeekendTimetable] = useState(true);
   const [userId, setUserId] = useState<string>('default');
+  const [energyMode, setEnergyMode] = useState<string>(() => {
+    return localStorage.getItem(`quantum_pulse_energy_default`) || 'normal';
+  });
+
+  useEffect(() => {
+    const handleEnergySync = (e?: any) => {
+      const mode = e?.detail || localStorage.getItem(`quantum_pulse_energy_${userId}`) || localStorage.getItem(`quantum_pulse_energy_default`) || 'normal';
+      setEnergyMode(mode);
+    };
+    handleEnergySync();
+    window.addEventListener('storage', handleEnergySync);
+    window.addEventListener('quantum_energy_mode_changed', handleEnergySync);
+    return () => {
+      window.removeEventListener('storage', handleEnergySync);
+      window.removeEventListener('quantum_energy_mode_changed', handleEnergySync);
+    };
+  }, [userId]);
 
   const [schedule, setSchedule] = useState<Task[]>(() => {
     return getStoredTimetableTasks(
@@ -547,6 +564,7 @@ export function EngineCard() {
     const storageKey = `quantum_exec_${activeUid}_${todayStr}`;
     localStorage.setItem(storageKey, JSON.stringify(updated));
     localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(updated));
+    localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(updated));
 
     // Also sync to quantum_daily_completions_* used by useTimetable & CommandDeck
     try {
@@ -572,6 +590,7 @@ export function EngineCard() {
       }
       localStorage.setItem(compKey, JSON.stringify(compList));
       localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
+      localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
 
       // Also sync to timeline completions
       const timelineKey = `quantum_pulse_timeline_completions_${activeUid}`;
@@ -637,7 +656,7 @@ export function EngineCard() {
       setCurrentTime(now);
       const todayDow = now.getDay();
       const isWknd = todayDow === 0 || todayDow === 6;
-      const skipBehindCheck = isWknd && !followWeekendTimetable;
+      const skipBehindCheck = (isWknd && !followWeekendTimetable) || energyMode === 'survival';
 
       // 1. Auto-complete active task if its scheduled block has ended
       if (isSessionActiveRef.current && sessionTaskIdRef.current) {
@@ -1033,6 +1052,7 @@ export function EngineCard() {
     console.log("[EngineCard] Writing to local storage under key:", storageKey, "value:", updated);
     localStorage.setItem(storageKey, JSON.stringify(updated));
     localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(updated));
+    localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(updated));
 
     // Also sync to quantum_daily_completions_* used by useTimetable & CommandDeck
     try {
@@ -1058,6 +1078,7 @@ export function EngineCard() {
       }
       localStorage.setItem(compKey, JSON.stringify(compList));
       localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
+      localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
 
       // Also sync to timeline completions
       const timelineKey = `quantum_pulse_timeline_completions_${activeUid}`;
@@ -1394,34 +1415,56 @@ export function EngineCard() {
         </div>
       </div>
 
-      {/* Weekend Timetable Follow Toggle */}
+      {/* Dynamic Execution / Relax Protocol Bar */}
       {(() => {
         const todayDow = new Date().getDay();
         const isWknd = todayDow === 0 || todayDow === 6;
-        if (!isWknd) return null;
+        const isRelaxActive = energyMode === 'survival' || (!followWeekendTimetable && isWknd);
+
         return (
-          <div className="mb-4 p-3 bg-surfaceHighlight/30 border border-border rounded-xl flex items-center justify-between z-10">
+          <div className="mb-4 p-3 bg-surfaceHighlight/30 border border-border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 z-10">
             <div>
-              <p className="text-xs font-bold text-textMain">Weekend Protocol</p>
-              <p className="text-[9px] text-textMuted uppercase font-medium">Follow timetable for 2x XP points</p>
+              <p className="text-xs font-bold text-textMain flex items-center gap-1.5">
+                {isRelaxActive ? <Moon size={13} className="text-emerald-400" /> : <Zap size={13} className="text-primary" />}
+                <span>{isRelaxActive ? 'Relax / Recovery Protocol Active' : (isWknd ? 'Weekend Protocol' : 'Standard Routine')}</span>
+              </p>
+              <p className="text-[9px] text-textMuted uppercase font-medium">
+                {isRelaxActive ? 'Lightened core focus • Delay checks disabled' : (isWknd ? 'Follow timetable for 2x XP points' : 'Active routine tracking')}
+              </p>
             </div>
-            <div className="flex gap-1 bg-surfaceHighlight p-1 rounded-lg border border-border">
+            <div className="flex gap-1 bg-surfaceHighlight p-1 rounded-lg border border-border shrink-0">
               <button
-                onClick={() => handleToggleWeekendFollow(true)}
+                onClick={() => {
+                  audio.playClick();
+                  if (energyMode === 'survival') {
+                    localStorage.setItem(`quantum_pulse_energy_${userId}`, 'normal');
+                    localStorage.setItem(`quantum_pulse_energy_default`, 'normal');
+                    window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: 'normal' }));
+                    setEnergyMode('normal');
+                  }
+                  handleToggleWeekendFollow(true);
+                }}
                 className={cn(
                   "px-2.5 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition-all",
-                  followWeekendTimetable 
+                  !isRelaxActive 
                     ? "bg-primary/20 text-primary border border-primary/30" 
                     : "text-textMuted hover:text-textMain border border-transparent"
                 )}
               >
-                Follow (2x XP)
+                Standard
               </button>
               <button
-                onClick={() => handleToggleWeekendFollow(false)}
+                onClick={() => {
+                  audio.playClick();
+                  localStorage.setItem(`quantum_pulse_energy_${userId}`, 'survival');
+                  localStorage.setItem(`quantum_pulse_energy_default`, 'survival');
+                  window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: 'survival' }));
+                  setEnergyMode('survival');
+                  handleToggleWeekendFollow(false);
+                }}
                 className={cn(
                   "px-2.5 py-1 rounded-md text-[9px] font-black uppercase tracking-wider transition-all",
-                  !followWeekendTimetable 
+                  isRelaxActive 
                     ? "bg-emerald-500/25 text-emerald-400 border border-emerald-500/30" 
                     : "text-textMuted hover:text-textMain border border-transparent"
                 )}

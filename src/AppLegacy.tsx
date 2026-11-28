@@ -331,9 +331,9 @@ function AppContainer() {
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '');
-      const validViews = ['dashboard', 'bento', 'practice', 'control_room', 'analytics', 'engagement', 'vault', 'lab', 'strategic_control', 'ai_counsel', 'rank', 'thoughts', 'videos', 'reels'];
-      if (hash && (validViews.includes(hash) || hash === 'logic' || hash === 'dojo')) {
-        setCurrentView(hash === 'logic' || hash === 'dojo' ? 'practice' : hash === 'reels' ? 'videos' : hash);
+      const validViews = ['dashboard', 'bento', 'practice', 'control_room', 'analytics', 'engagement', 'vault', 'lab', 'strategic_control', 'ai_counsel', 'rank', 'thoughts', 'videos', 'reels', 'targets'];
+      if (hash && (validViews.includes(hash) || hash === 'logic' || hash === 'dojo' || hash === 'goals')) {
+        setCurrentView(hash === 'logic' || hash === 'dojo' ? 'practice' : hash === 'reels' ? 'videos' : hash === 'goals' ? 'targets' : hash);
       }
     };
 
@@ -358,7 +358,10 @@ function AppContainer() {
           'thoughts': 'thoughts',
           'videos': 'videos',
           'reels': 'videos',
-          'motivational': 'videos'
+          'motivational': 'videos',
+          'targets': 'targets',
+          'goals': 'targets',
+          'vision': 'targets'
         };
         const target = viewMap[view.toLowerCase()] || view;
         setCurrentView(target);

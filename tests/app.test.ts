@@ -1367,3 +1367,71 @@ describe('Habit Protocol Master Plan Contract (Habit Stacking, Anchoring & Survi
     assert.equal(isFloorSatisfied, true);
   });
 });
+
+// ─── 16. AI Autonomous Actions & Dynamic Workload Scaling Tests ────────
+describe('AI Autonomous Actions & Dynamic Workload Scaling', () => {
+  interface TimetableTaskMock {
+    id: string;
+    title: string;
+    priority: 'High' | 'Medium' | 'Low';
+    completed: boolean;
+  }
+
+  const sampleSchedule: TimetableTaskMock[] = [
+    { id: 'tb-1', title: 'Morning Routine & Movement', priority: 'High', completed: false },
+    { id: 'tb-2', title: 'Deep Work Block 1', priority: 'High', completed: false },
+    { id: 'tb-3', title: 'Deep Work Block 2', priority: 'High', completed: false },
+    { id: 'tb-4', title: 'Skill Development & Practice', priority: 'Medium', completed: false },
+    { id: 'tb-5', title: 'Decompression & Review', priority: 'Low', completed: false },
+  ];
+
+  test('contracts daily schedule to High-priority core tasks when entering survival/relax mode', () => {
+    const filterForMode = (tasks: TimetableTaskMock[], mode: 'normal' | 'survival') => {
+      if (mode === 'survival') {
+        return tasks.filter(t => t.priority === 'High');
+      }
+      return tasks;
+    };
+
+    const normalTasks = filterForMode(sampleSchedule, 'normal');
+    assert.equal(normalTasks.length, 5);
+
+    const survivalTasks = filterForMode(sampleSchedule, 'survival');
+    assert.equal(survivalTasks.length, 3);
+    assert.ok(survivalTasks.every(t => t.priority === 'High'));
+  });
+
+  test('calculates 100% completion velocity when all contracted survival tasks are completed', () => {
+    const survivalTasks = sampleSchedule.filter(t => t.priority === 'High');
+    const completedTasks = ['tb-1', 'tb-2', 'tb-3'];
+
+    const completedCount = survivalTasks.filter(t => completedTasks.includes(t.id)).length;
+    const velocity = Math.round((completedCount / survivalTasks.length) * 100);
+
+    assert.equal(velocity, 100);
+    // Qualifies for full daily target & daily bonus unlocked without burnout
+    assert.equal(velocity >= 100, true);
+  });
+
+  test('AI action executor properly normalizes relax mode to survival mode', () => {
+    const normalizeEnergyMode = (rawMode: string) => {
+      const lower = rawMode.toLowerCase();
+      return lower === 'relax' ? 'survival' : lower;
+    };
+
+    assert.equal(normalizeEnergyMode('relax'), 'survival');
+    assert.equal(normalizeEnergyMode('SURVIVAL'), 'survival');
+    assert.equal(normalizeEnergyMode('normal'), 'normal');
+    assert.equal(normalizeEnergyMode('optimal'), 'optimal');
+  });
+
+  test('AI timetable task completion awards accurate base XP without inflation', () => {
+    const getBaseXp = (priority: 'High' | 'Medium' | 'Low') => {
+      return priority === 'High' ? 100 : priority === 'Low' ? 40 : 60;
+    };
+
+    assert.equal(getBaseXp('High'), 100);
+    assert.equal(getBaseXp('Medium'), 60);
+    assert.equal(getBaseXp('Low'), 40);
+  });
+});

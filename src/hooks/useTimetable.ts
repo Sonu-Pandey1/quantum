@@ -406,6 +406,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
       localStorage.setItem(localKey, JSON.stringify(parsed));
       localStorage.setItem(`quantum_daily_completions_${today}`, JSON.stringify(parsed));
+      localStorage.setItem(`quantum_daily_completions_default_${today}`, JSON.stringify(parsed));
 
       // Sync with quantum_exec_* used by EngineCard and ActivityGraph
       const execKey = `quantum_exec_${userId || 'default'}_${today}`;
@@ -423,6 +424,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
       localStorage.setItem(execKey, JSON.stringify(execList));
       localStorage.setItem(`quantum_exec_${today}`, JSON.stringify(execList));
+      localStorage.setItem(`quantum_exec_default_${today}`, JSON.stringify(execList));
 
       // Sync with timeline completions used by CommandDeck
       const timelineKey = `quantum_pulse_timeline_completions_${userId || 'default'}`;
