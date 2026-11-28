@@ -276,6 +276,7 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
   const navItems = [
     { id: 'dashboard',         icon: Zap,                label: 'Command Deck' },
     { id: 'targets',           icon: Compass,            label: 'Vision & Goals' },
+    { id: 'videos',            icon: Film,               label: 'Reels Vault' },
     { id: 'practice',          icon: BrainCircuit,       label: 'The Arena' },
     { id: 'engagement',        icon: Activity,           label: 'Engagement' },
     { id: 'vault',             icon: TrendingUp,         label: 'Pulse & Vault' },

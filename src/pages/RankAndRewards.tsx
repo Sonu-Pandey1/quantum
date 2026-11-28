@@ -330,8 +330,8 @@ export function RankAndRewards() {
                 <span className="text-primary font-extrabold shrink-0 bg-primary/10 px-1.5 py-0.5 rounded text-[9px]">1.5x MULTIPLIER (3+ days)</span>
               </div>
               <div className="flex justify-between items-start gap-2">
-                <span className="font-bold text-textMain">🧬 Archetype Resonance</span>
-                <span className="text-purple-400 font-extrabold shrink-0 bg-purple-500/10 px-1.5 py-0.5 rounded text-[9px]">1.2x MULTIPLIER (matching)</span>
+                <span className="font-bold text-textMain">🎯 Daily Bonus Pacing</span>
+                <span className="text-emerald-400 font-extrabold shrink-0 bg-emerald-500/10 px-1.5 py-0.5 rounded text-[9px]">UP TO +150 XP</span>
               </div>
             </div>
           </div>

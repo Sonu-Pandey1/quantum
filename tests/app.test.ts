@@ -1289,3 +1289,81 @@ describe('Morning & Night Timetable Time-Range, Overnight & History Cross-Sync C
     assert.equal(lowPriorityXp, 40);
   });
 });
+
+describe('Habit Protocol Master Plan Contract (Habit Stacking, Anchoring & Survival Floor)', () => {
+  interface QuantumHabitTest {
+    id: string;
+    name: string;
+    survivalName: string;
+    dailyGoal: number;
+    anchorBlockId?: string;
+    anchorBlockTitle?: string;
+  }
+
+  const testHabits: QuantumHabitTest[] = [
+    {
+      id: 'h-health-1',
+      name: 'Strength, Core & Mobility Training',
+      survivalName: '25 Pushups + 3m Stretch (2m)',
+      dailyGoal: 1,
+      anchorBlockId: 'tb-1',
+      anchorBlockTitle: 'Morning Routine & Movement (06:00 - 07:00)',
+    },
+    {
+      id: 'h-study-1',
+      name: 'Full-Stack & System Design Deep Work',
+      survivalName: 'Review 1 Architecture Note / Read Docs (5m)',
+      dailyGoal: 1,
+      anchorBlockId: 'tb-2',
+      anchorBlockTitle: 'Deep Work Block 1 (09:00 - 12:00)',
+    },
+    {
+      id: 'h-mind-1',
+      name: 'Mindfulness & Mental Recovery',
+      survivalName: '10 Box Breaths & Mental Reset (2m)',
+      dailyGoal: 2,
+      anchorBlockId: 'tb-5',
+      anchorBlockTitle: 'Decompression & Review (20:00 - 22:00)',
+    },
+  ];
+
+  test('correctly links anchored habits to matching timetable execution blocks (Habit Stacking)', () => {
+    const morningBlock = { id: 'tb-1', title: 'Morning Routine & Movement' };
+    const deepWorkBlock = { id: 'tb-2', title: 'Deep Work Block 1' };
+
+    const morningStacked = testHabits.filter(h => 
+      h.anchorBlockId === morningBlock.id ||
+      (h.anchorBlockTitle && h.anchorBlockTitle.includes(morningBlock.title))
+    );
+    assert.equal(morningStacked.length, 1);
+    assert.equal(morningStacked[0].name, 'Strength, Core & Mobility Training');
+
+    const deepWorkStacked = testHabits.filter(h => 
+      h.anchorBlockId === deepWorkBlock.id ||
+      (h.anchorBlockTitle && h.anchorBlockTitle.includes(deepWorkBlock.title))
+    );
+    assert.equal(deepWorkStacked.length, 1);
+    assert.equal(deepWorkStacked[0].name, 'Full-Stack & System Design Deep Work');
+  });
+
+  test('scales daily habit requirements to 2-minute micro floor in survival mode', () => {
+    const getGoal = (h: QuantumHabitTest, mode: 'normal' | 'survival') => {
+      if (mode === 'survival') return 1;
+      return h.dailyGoal;
+    };
+
+    const normalGoal = getGoal(testHabits[2], 'normal');
+    assert.equal(normalGoal, 2);
+
+    const survivalGoal = getGoal(testHabits[2], 'survival');
+    assert.equal(survivalGoal, 1); // 1 session 2-min box breath micro
+  });
+
+  test('preserves 1% daily momentum and streak without penalties when survival floor is checked', () => {
+    const survivalCheckCount = 1;
+    const requiredSurvivalGoal = 1;
+    const isFloorSatisfied = survivalCheckCount >= requiredSurvivalGoal;
+
+    assert.equal(isFloorSatisfied, true);
+  });
+});

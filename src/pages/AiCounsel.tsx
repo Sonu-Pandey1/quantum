@@ -936,17 +936,17 @@ How shall we optimize your path today? You can converse with me directly, compil
                         {archetype !== 'None' ? archetype : 'Identity Not Calibrated'}
                       </h3>
                       <p className="text-xs text-textMuted leading-relaxed max-w-md">
-                        {archetype === 'Technical Elite' ? '🔬 Specializing in Study (Systems & Code execution). Active Buff: +20% Study XP.' :
-                         archetype === 'Wealth Architect' ? '💼 Specializing in Finance (Ledgers & Capital growth). Active Buff: +20% Finance XP.' :
-                         archetype === 'Vitality Vanguard' ? '💪 Specializing in Health (Vitality & Biological optimization). Active Buff: +20% Health XP.' :
-                         'Calibrate your tactical growth archetype in settings to unlock target passive buffs.'}
+                        {archetype === 'Technical Elite' ? '🔬 Specializing in Study (Systems & Code execution). Strategic Focus: Systems Architecture & Deep Logic.' :
+                         archetype === 'Wealth Architect' ? '💼 Specializing in Finance (Ledgers & Capital growth). Strategic Focus: High-Yield Allocation & Capital Velocity.' :
+                         archetype === 'Vitality Vanguard' ? '💪 Specializing in Health (Vitality & Biological optimization). Strategic Focus: Peak Biometric Resilience & Physical Output.' :
+                         'Calibrate your tactical growth archetype in settings to orient your strategic focus vector.'}
                       </p>
                     </div>
                     
                     {archetype !== 'None' && (
                       <span className="shrink-0 py-1.5 px-3 bg-primary/10 border border-primary/20 text-primary rounded-xl text-[9px] font-black uppercase tracking-widest flex items-center gap-1">
                         <Zap size={10} className="animate-pulse" />
-                        <span>Archetype Buff Active</span>
+                        <span>Strategic Focus Active</span>
                       </span>
                     )}
                   </div>

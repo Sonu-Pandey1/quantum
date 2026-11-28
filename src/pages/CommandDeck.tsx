@@ -4,7 +4,8 @@ import {
   ChevronLeft, ChevronRight,
   BookOpen, Dumbbell, Briefcase, Brain, Trophy,
   Droplets, Moon, Scale, Sparkles, X,
-  Calendar, HeartPulse, Clock, Lightbulb, Copy, Film, AlertTriangle
+  Calendar, HeartPulse, Clock, Lightbulb, Copy, Film, AlertTriangle,
+  Anchor, ShieldAlert
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useEngagement } from '../hooks/useEngagement';
@@ -31,6 +32,8 @@ export interface QuantumHabit {
   unit: string;
   targetDaysPerWeek: number;
   xpReward: number;
+  anchorBlockId?: string;
+  anchorBlockTitle?: string;
 }
 
 export interface BioMetrics {
@@ -348,18 +351,6 @@ const PILLAR_CONFIG: Record<Pillar, { color: string; bg: string; border: string;
 
 const DEFAULT_HABITS: QuantumHabit[] = [
   {
-    id: 'h-study-1',
-    name: 'Full-Stack & System Design Deep Work',
-    survivalName: 'Review 1 Architecture Note / Read Docs (5m)',
-    pillar: 'Study',
-    color: '#3b82f6',
-    habitType: 'check',
-    dailyGoal: 1,
-    unit: 'session',
-    targetDaysPerWeek: 6,
-    xpReward: 40,
-  },
-  {
     id: 'h-health-1',
     name: 'Strength, Core & Mobility Training',
     survivalName: '25 Pushups + 3m Stretch (2m)',
@@ -370,6 +361,22 @@ const DEFAULT_HABITS: QuantumHabit[] = [
     unit: 'workout',
     targetDaysPerWeek: 5,
     xpReward: 35,
+    anchorBlockId: 'tb-1',
+    anchorBlockTitle: 'Morning Routine & Movement (06:00 - 07:00)',
+  },
+  {
+    id: 'h-study-1',
+    name: 'Full-Stack & System Design Deep Work',
+    survivalName: 'Review 1 Architecture Note / Read Docs (5m)',
+    pillar: 'Study',
+    color: '#3b82f6',
+    habitType: 'check',
+    dailyGoal: 1,
+    unit: 'session',
+    targetDaysPerWeek: 6,
+    xpReward: 40,
+    anchorBlockId: 'tb-2',
+    anchorBlockTitle: 'Deep Work Block 1 (09:00 - 12:00)',
   },
   {
     id: 'h-finance-1',
@@ -382,6 +389,8 @@ const DEFAULT_HABITS: QuantumHabit[] = [
     unit: 'check',
     targetDaysPerWeek: 6,
     xpReward: 30,
+    anchorBlockId: 'tb-3',
+    anchorBlockTitle: 'Deep Work Block 2 & Communications (13:00 - 17:00)',
   },
   {
     id: 'h-mind-1',
@@ -394,6 +403,8 @@ const DEFAULT_HABITS: QuantumHabit[] = [
     unit: 'sessions',
     targetDaysPerWeek: 7,
     xpReward: 30,
+    anchorBlockId: 'tb-5',
+    anchorBlockTitle: 'Decompression & Review (20:00 - 22:00)',
   },
 ];
 
@@ -682,7 +693,17 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((h: any) => {
+            const def = DEFAULT_HABITS.find(d => d.id === h.id || d.name === h.name);
+            return {
+              ...h,
+              survivalName: h.survivalName || def?.survivalName || `2-Min Micro: ${h.name}`,
+              anchorBlockId: h.anchorBlockId || def?.anchorBlockId,
+              anchorBlockTitle: h.anchorBlockTitle || def?.anchorBlockTitle,
+            };
+          });
+        }
       } catch {}
     }
     const systemHabits = localStorage.getItem(`quantum_habits_${uid}`);
@@ -690,18 +711,23 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       try {
         const parsed = JSON.parse(systemHabits);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((h: any, idx: number) => ({
-            id: `h-${h.id || idx}`,
-            name: h.title || h.name || 'Core Habit',
-            survivalName: `2-Min Micro: ${h.title || h.name || 'Core Habit'}`,
-            pillar: (h.pillar || 'Study') as Pillar,
-            color: '#3b82f6',
-            habitType: 'check' as HabitType,
-            dailyGoal: 1,
-            unit: 'session',
-            targetDaysPerWeek: 6,
-            xpReward: 35,
-          }));
+          return parsed.map((h: any, idx: number) => {
+            const def = DEFAULT_HABITS.find(d => d.id === h.id || d.name === (h.title || h.name));
+            return {
+              id: `h-${h.id || idx}`,
+              name: h.title || h.name || 'Core Habit',
+              survivalName: h.survivalName || def?.survivalName || `2-Min Micro: ${h.title || h.name || 'Core Habit'}`,
+              pillar: (h.pillar || 'Study') as Pillar,
+              color: '#3b82f6',
+              habitType: 'check' as HabitType,
+              dailyGoal: 1,
+              unit: 'session',
+              targetDaysPerWeek: 6,
+              xpReward: 35,
+              anchorBlockId: h.anchorBlockId || def?.anchorBlockId,
+              anchorBlockTitle: h.anchorBlockTitle || def?.anchorBlockTitle,
+            };
+          });
         }
       } catch {}
     }
@@ -1233,8 +1259,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       audio.playSuccess();
       if (!xpLocks[key]) {
         setXpLocks(prev => ({ ...prev, [key]: true }));
-        const mult = energyMode === 'peak' ? 1.2 : 1.0;
-        const awarded = Math.round(h.xpReward * mult);
+        const awarded = h.xpReward;
         const earned = await addXp(h.pillar, `Habit: ${h.name}`, awarded);
         toast.success(`🔥 Protocol Checked! +${earned} ${h.pillar} XP`);
       }
@@ -1436,6 +1461,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [mUnit, setMUnit] = useState<string>('times');
   const [mDays, setMDays] = useState<number>(6);
   const [mXp, setMXp] = useState<number>(35);
+  const [mAnchorBlockId, setMAnchorBlockId] = useState<string>('');
 
   const openNewHabitModal = () => {
     audio.playClick();
@@ -1448,6 +1474,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     setMUnit('times');
     setMDays(6);
     setMXp(35);
+    setMAnchorBlockId('');
     setHabitModalOpen(true);
   };
 
@@ -1462,12 +1489,16 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     setMUnit(h.unit);
     setMDays(h.targetDaysPerWeek);
     setMXp(h.xpReward);
+    setMAnchorBlockId(h.anchorBlockId || '');
     setHabitModalOpen(true);
   };
 
   const saveHabit = () => {
     if (!mName.trim()) return;
     audio.playSuccess();
+
+    const matchedBlock = timeline.find(b => b.id === mAnchorBlockId) || DEFAULT_TIMELINE.find(b => b.id === mAnchorBlockId);
+    const matchedTitle = matchedBlock ? `${matchedBlock.title} (${matchedBlock.start} - ${matchedBlock.end})` : undefined;
 
     if (editingHabit) {
       setHabits(prev => prev.map(h => h.id === editingHabit.id ? {
@@ -1481,6 +1512,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         unit: mUnit.trim() || 'times',
         targetDaysPerWeek: Math.min(7, Math.max(1, mDays)),
         xpReward: mXp,
+        anchorBlockId: mAnchorBlockId || undefined,
+        anchorBlockTitle: matchedTitle,
       } : h));
       toast.success('Habit Protocol Updated');
     } else {
@@ -1495,6 +1528,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         unit: mUnit.trim() || 'times',
         targetDaysPerWeek: Math.min(7, Math.max(1, mDays)),
         xpReward: mXp,
+        anchorBlockId: mAnchorBlockId || undefined,
+        anchorBlockTitle: matchedTitle,
       };
       setHabits(prev => [...prev, created]);
       toast.success('New Habit Protocol Initialized');
@@ -1913,6 +1948,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
           {/* Week Navigator & Add Button */}
           <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-bold">
+              <Shield size={13} className="text-emerald-400 shrink-0" />
+              <span>{streakShields}/3 Streak Shields Ready</span>
+            </div>
+
             <div className="flex items-center gap-1 bg-black/40 px-2 py-1 rounded-xl border border-white/10">
               <button
                 onClick={() => {
@@ -1963,6 +2003,27 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           </div>
         </div>
 
+        {/* Survival Mode Active Alert Banner */}
+        {energyMode === 'survival' && (
+          <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-emerald-300">
+              <ShieldAlert size={16} className="text-emerald-400 shrink-0" />
+              <span>
+                <strong>Survival Floor Active:</strong> All daily targets scaled to 2-minute micro commitments. Complete the micro version to protect your streak and 1% momentum.
+              </span>
+            </div>
+            <button
+              onClick={() => {
+                audio.playClick();
+                setEnergyMode('normal');
+              }}
+              className="text-[10px] font-black uppercase text-emerald-400 hover:underline shrink-0 text-left"
+            >
+              Exit Survival Mode →
+            </button>
+          </div>
+        )}
+
         {/* Matrix Table */}
         <div className="overflow-x-auto scrollbar-none">
           <table className="w-full min-w-[700px] border-collapse text-left">
@@ -2012,8 +2073,13 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                           <Icon size={14} />
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-bold text-textMain truncate">{displayName}</span>
+                            {energyMode === 'survival' && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded border bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shrink-0">
+                                2m Floor
+                              </span>
+                            )}
                             <span
                               className="text-[9px] font-bold px-1.5 py-0.2 rounded border shrink-0"
                               style={{ color: conf.color, borderColor: `${conf.color}30` }}
@@ -2021,8 +2087,14 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                               +{h.xpReward} XP
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 text-[10px] text-textMuted mt-0.5">
-                            <span>{h.habitType === 'counter' ? `${h.dailyGoal} ${h.unit}/day` : 'Daily Check'}</span>
+                          <div className="flex items-center gap-2 text-[10px] text-textMuted mt-0.5 flex-wrap">
+                            <span>{h.habitType === 'counter' && energyMode !== 'survival' ? `${h.dailyGoal} ${h.unit}/day` : 'Daily Check'}</span>
+                            {h.anchorBlockTitle && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-primary/10 border border-primary/20 text-primary flex items-center gap-1 shrink-0" title={`Anchored to: ${h.anchorBlockTitle}`}>
+                                <Anchor size={9} />
+                                <span className="truncate max-w-[130px]">{h.anchorBlockTitle}</span>
+                              </span>
+                            )}
                             <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
                               <button
                                 onClick={() => openEditHabitModal(h)}
@@ -2167,36 +2239,86 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             {timeline.map(block => {
               const done = block.completedDates.includes(todayStr);
               const pCfg = PILLAR_CONFIG[block.pillar] || PILLAR_CONFIG.Study;
+              const rawBlockId = block.id.replace('tb-', '');
+              const blockAnchoredHabits = habits.filter(h => 
+                h.anchorBlockId === block.id ||
+                (h.anchorBlockId && h.anchorBlockId.replace('tb-', '') === rawBlockId) ||
+                (h.anchorBlockTitle && block.title && h.anchorBlockTitle.toLowerCase().includes(block.title.toLowerCase()))
+              );
+
               return (
                 <div
                   key={block.id}
                   onClick={() => toggleTimelineBlock(block)}
-                  className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition-all ${
+                  className={`p-3.5 rounded-2xl border flex flex-col gap-2 cursor-pointer transition-all ${
                     done
                       ? 'bg-emerald-500/10 border-emerald-500/30'
                       : 'bg-white/[0.02] border-white/10 hover:border-white/25'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`w-6 h-6 rounded-lg flex items-center justify-center border transition-all ${
-                        done ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-white/20'
-                      }`}
-                    >
-                      {done && <Check size={14} className="stroke-[3]" />}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center border transition-all ${
+                          done ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-white/20'
+                        }`}
+                      >
+                        {done && <Check size={14} className="stroke-[3]" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-xs font-bold truncate ${done ? 'line-through text-zinc-400' : 'text-white'}`}>
+                          {block.title}
+                        </p>
+                        <p className="text-[10px] text-zinc-400">
+                          {block.start} – {block.end} • <span className={pCfg.text}>{block.pillar}</span>
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className={`text-xs font-bold truncate ${done ? 'line-through text-zinc-400' : 'text-white'}`}>
-                        {block.title}
-                      </p>
-                      <p className="text-[10px] text-zinc-400">
-                        {block.start} – {block.end} • <span className={pCfg.text}>{block.pillar}</span>
-                      </p>
-                    </div>
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white/5 text-zinc-300 shrink-0">
+                      +{block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP
+                    </span>
                   </div>
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white/5 text-zinc-300 shrink-0">
-                    +{block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP
-                  </span>
+
+                  {/* Habit Stacking: Anchored Habits for this block */}
+                  {blockAnchoredHabits.length > 0 && (
+                    <div className="pt-2 border-t border-white/5 flex flex-wrap items-center gap-1.5" onClick={e => e.stopPropagation()}>
+                      <span className="text-[9px] font-black uppercase tracking-wider text-textMuted flex items-center gap-1 mr-1">
+                        <Anchor size={10} className="text-primary" /> Stacked Habits:
+                      </span>
+                      {blockAnchoredHabits.map(h => {
+                        const hKey = `${h.id}_${todayStr}`;
+                        const count = habitLogs[hKey] || 0;
+                        const reqGoal = getGoalForHabit(h);
+                        const isDone = count >= reqGoal;
+                        return (
+                          <button
+                            key={h.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleHabitDay(h, todayStr);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[9px] font-bold border transition-all flex items-center gap-1.5 hover:scale-[1.02] active:scale-95 ${
+                              isDone
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                : 'bg-white/5 text-zinc-300 border-white/10 hover:border-white/30'
+                            }`}
+                            title={`1-Tap Habit Log: ${h.name} (${isDone ? 'Completed' : 'Click to Check'})`}
+                          >
+                            {isDone ? (
+                              <Check size={11} className="text-emerald-400 stroke-[3]" />
+                            ) : (
+                              <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
+                            )}
+                            <span className="truncate max-w-[140px]">
+                              {energyMode === 'survival' ? h.survivalName : h.name}
+                            </span>
+                            <span className="opacity-60 font-mono">+{h.xpReward} XP</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -2784,6 +2906,24 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                   placeholder="e.g., Read 1 CDS/RAP Note (5 min)"
                   className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-primary"
                 />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black uppercase text-textMuted block mb-1">
+                  ⚓ Anchor to Timetable Block (Habit Stacking)
+                </label>
+                <select
+                  value={mAnchorBlockId}
+                  onChange={e => setMAnchorBlockId(e.target.value)}
+                  className="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-2 text-xs text-white outline-none focus:border-primary"
+                >
+                  <option value="">None (Standalone Protocol)</option>
+                  {timeline.map(b => (
+                    <option key={b.id} value={b.id}>
+                      {b.start} – {b.end} • {b.title}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

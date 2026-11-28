@@ -176,6 +176,16 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
     }
   }, [filteredVideos.length, activeIndex]);
 
+  // Ensure selected card in gallery scrolls into view when opening reels mode
+  useEffect(() => {
+    if (viewMode === 'reels' && videoRefs.current[activeIndex]) {
+      const timer = setTimeout(() => {
+        videoRefs.current[activeIndex]?.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+  }, [viewMode, activeIndex]);
+
   // Sync to local storage & profile settings
   const persistVideos = async (updated: MotivationalVideo[]) => {
     setVideos(updated);

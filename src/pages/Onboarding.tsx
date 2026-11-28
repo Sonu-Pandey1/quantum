@@ -177,7 +177,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
                   <span>Phase 02: Archetype Selection</span>
                 </div>
                 <h1 className="text-4xl font-black text-textMain tracking-tighter italic uppercase">Choose Your Path</h1>
-                <p className="text-textMuted">Your archetype defines your primary growth vector and grants permanent system buffs.</p>
+                <p className="text-textMuted">Your archetype defines your primary growth vector and strategic identity focus.</p>
               </div>
 
               <div className="grid grid-cols-1 gap-3">
