@@ -530,24 +530,37 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
             date: today
           };
 
-          await Promise.allSettled([
-            supabase.from('executions').insert([{
-              user_id: activeUid,
-              task_id: stringTaskId,
-              date_string: today
-            }]),
-            (async () => {
-              const { data: profileData } = await supabase.from('profiles').select('settings').eq('id', activeUid).single();
-              const currentSettings = profileData?.settings || {};
-              const existingLogs = Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : [];
-              await supabase.from('profiles').update({
-                settings: {
-                  ...currentSettings,
-                  execution_logs: [...existingLogs, logEntry]
-                }
-              }).eq('id', activeUid);
-            })()
-          ]);
+          // Local settings execution logs fallback so offline & guest profiles also log to history
+          try {
+            const localSettingsKey = `quantum_profile_settings_${activeUid || 'default'}`;
+            const existingRaw = localStorage.getItem(localSettingsKey) || localStorage.getItem('quantum_profile_settings_default');
+            let parsedSettings = existingRaw ? JSON.parse(existingRaw) : {};
+            const localLogs = Array.isArray(parsedSettings.execution_logs) ? parsedSettings.execution_logs : [];
+            parsedSettings.execution_logs = [...localLogs, logEntry];
+            localStorage.setItem(localSettingsKey, JSON.stringify(parsedSettings));
+            localStorage.setItem('quantum_profile_settings_default', JSON.stringify(parsedSettings));
+          } catch {}
+
+          if (supabase && activeUid) {
+            await Promise.allSettled([
+              supabase.from('executions').insert([{
+                user_id: activeUid,
+                task_id: stringTaskId,
+                date_string: today
+              }]),
+              (async () => {
+                const { data: profileData } = await supabase.from('profiles').select('settings').eq('id', activeUid).single();
+                const currentSettings = profileData?.settings || {};
+                const existingLogs = Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : [];
+                await supabase.from('profiles').update({
+                  settings: {
+                    ...currentSettings,
+                    execution_logs: [...existingLogs, logEntry]
+                  }
+                }).eq('id', activeUid);
+              })()
+            ]);
+          }
         }
       }
     } catch (supaErr) {
@@ -555,6 +568,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
     }
 
     window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
   }, [completions, today, userId, tasks]);
 
   // ── Today's stats ──────────────────────────────────────────────────────────

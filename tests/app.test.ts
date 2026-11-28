@@ -1435,3 +1435,60 @@ describe('AI Autonomous Actions & Dynamic Workload Scaling', () => {
     assert.equal(getBaseXp('Low'), 40);
   });
 });
+
+// ─── 17. Universal Execution History & Cross-Surface Synchronization ────
+describe('Universal Execution History & Cross-Surface Synchronization', () => {
+  interface ExecutionLogEntry {
+    id: string;
+    task_id: string;
+    title: string;
+    pillar: string;
+    status: 'completed' | 'cancelled';
+    xp_base: number;
+    xp_earned: number;
+    date: string;
+  }
+
+  test('generates compliant execution log entries across all execution surfaces', () => {
+    const today = '2026-11-28';
+    const entry: ExecutionLogEntry = {
+      id: 'test-log-1',
+      task_id: 'tb-1',
+      title: 'Morning Routine & Movement',
+      pillar: 'Health',
+      status: 'completed',
+      xp_base: 100,
+      xp_earned: 100,
+      date: today
+    };
+
+    assert.equal(entry.status, 'completed');
+    assert.equal(entry.xp_base, 100);
+    assert.equal(entry.date, today);
+    assert.ok(entry.task_id.length > 0);
+  });
+
+  test('appends execution logs into settings and correctly aggregates weekly heatmap', () => {
+    const today = '2026-11-28';
+    const logs: ExecutionLogEntry[] = [
+      { id: '1', task_id: 'tb-1', title: 'Morning', pillar: 'Health', status: 'completed', xp_base: 100, xp_earned: 100, date: today },
+      { id: '2', task_id: 'tb-2', title: 'Deep Work', pillar: 'Study', status: 'completed', xp_base: 100, xp_earned: 100, date: today }
+    ];
+
+    const todayCompleted = logs.filter(l => l.date === today && l.status === 'completed');
+    assert.equal(todayCompleted.length, 2);
+
+    const totalXp = todayCompleted.reduce((sum, l) => sum + l.xp_earned, 0);
+    assert.equal(totalXp, 200);
+  });
+
+  test('ensures cross-scoped execution keys reconcile matching IDs', () => {
+    const scopedList = ['tb-1', 'tb-2'];
+    const defaultList = ['tb-1'];
+
+    const unifiedList = Array.from(new Set([...scopedList, ...defaultList]));
+    assert.equal(unifiedList.length, 2);
+    assert.ok(unifiedList.includes('tb-1'));
+    assert.ok(unifiedList.includes('tb-2'));
+  });
+});

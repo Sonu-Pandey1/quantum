@@ -562,6 +562,43 @@ export async function executeAIResult(
     }
 
     await addXp(blockPillar, `AI Executed Block: ${blockTitle}`, xpAward);
+
+    // Save execution log into profile settings so it immediately populates history & heatmap
+    const logEntry = {
+      id: Math.random().toString(36).substring(2),
+      task_id: blockId,
+      title: blockTitle,
+      pillar: blockPillar,
+      scheduled_start: '09:00',
+      scheduled_end: '10:00',
+      scheduled_duration: 60,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent: 60,
+      status: 'completed',
+      reason: 'Executed autonomously via AI Co-Pilot',
+      xp_base: xpAward,
+      xp_max_assigned: xpAward,
+      xp_earned: xpAward,
+      date: todayStr
+    };
+
+    try {
+      const localSettingsKey = `quantum_profile_settings_${userId || 'default'}`;
+      const existingRaw = localStorage.getItem(localSettingsKey) || localStorage.getItem('quantum_profile_settings_default');
+      let parsedSettings = existingRaw ? JSON.parse(existingRaw) : {};
+      const localLogs = Array.isArray(parsedSettings.execution_logs) ? parsedSettings.execution_logs : [];
+      parsedSettings.execution_logs = [...localLogs, logEntry];
+      localStorage.setItem(localSettingsKey, JSON.stringify(parsedSettings));
+      localStorage.setItem('quantum_profile_settings_default', JSON.stringify(parsedSettings));
+
+      await updateProfile({
+        settings: parsedSettings
+      });
+    } catch (logErr) {
+      console.warn('AI execution log sync warning:', logErr);
+    }
+
     window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
     window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
     executedDetails.push(`Checked off timetable block: "${blockTitle}" (+${xpAward} ${blockPillar} XP)`);
