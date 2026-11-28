@@ -86,6 +86,16 @@ function isValidUuid(id?: string | null): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 }
 
+function calculateEndTime(startTime: string = '09:00', durationMinutes: number = 45): string {
+  const [hStr, mStr] = (startTime || '09:00').split(':');
+  const h = parseInt(hStr, 10) || 0;
+  const m = parseInt(mStr, 10) || 0;
+  const totalMin = (h * 60 + m + (durationMinutes || 45)) % 1440;
+  const endH = Math.floor(totalMin / 60);
+  const endM = totalMin % 60;
+  return `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
+}
+
 function getTier(pct: number): DailyStats['tier'] {
   if (pct >= 100) return 'perfect';
   if (pct >= 80)  return 'disciplined';
@@ -217,6 +227,32 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
     }
 
+    // Merge any completed tasks from quantum_exec_*
+    const execKey = `quantum_exec_${userId || 'default'}_${today}`;
+    for (const ek of [execKey, `quantum_exec_${today}`]) {
+      const execCached = localStorage.getItem(ek);
+      if (execCached) {
+        try {
+          const execList = JSON.parse(execCached);
+          if (Array.isArray(execList)) {
+            execList.forEach(rawId => {
+              const sId = String(rawId);
+              if (!localComps.some(c => String(c.task_id) === sId && c.completed)) {
+                localComps.push({
+                  id: `local-exec-${sId}-${Date.now()}`,
+                  user_id: userId || 'default',
+                  date: today,
+                  task_id: sId,
+                  completed: true,
+                  completed_at: new Date().toISOString()
+                });
+              }
+            });
+          }
+        } catch {}
+      }
+    }
+
     if (localComps.length > 0) {
       setCompletions(localComps);
     }
@@ -230,20 +266,42 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
 
       if (supabase && activeUid) {
-        const { data, error } = await supabase
-          .from('daily_completions')
-          .select('*')
-          .eq('user_id', activeUid)
-          .eq('date', today);
-        if (!error && data && data.length > 0) {
-          const merged = [...data];
-          localComps.forEach(lc => {
-            if (!merged.some(m => String(m.task_id) === String(lc.task_id))) {
-              merged.push(lc);
+        const [{ data: compData }, { data: execData }] = await Promise.all([
+          supabase
+            .from('daily_completions')
+            .select('*')
+            .eq('user_id', activeUid)
+            .eq('date', today),
+          supabase
+            .from('executions')
+            .select('task_id')
+            .eq('user_id', activeUid)
+            .eq('date_string', today)
+        ]);
+
+        const merged = [...(compData || [])];
+        if (execData && Array.isArray(execData)) {
+          execData.forEach(ex => {
+            const sId = String(ex.task_id);
+            if (!merged.some(m => String(m.task_id) === sId && m.completed)) {
+              merged.push({
+                id: `db-exec-${sId}`,
+                user_id: activeUid!,
+                date: today,
+                task_id: sId,
+                completed: true,
+                completed_at: new Date().toISOString()
+              });
             }
           });
-          setCompletions(merged);
         }
+
+        localComps.forEach(lc => {
+          if (!merged.some(m => String(m.task_id) === String(lc.task_id))) {
+            merged.push(lc);
+          }
+        });
+        setCompletions(merged);
       }
     } catch (e) {
       console.warn("Supabase completions fetch warning:", e);
@@ -348,6 +406,39 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
       localStorage.setItem(localKey, JSON.stringify(parsed));
       localStorage.setItem(`quantum_daily_completions_${today}`, JSON.stringify(parsed));
+
+      // Sync with quantum_exec_* used by EngineCard and ActivityGraph
+      const execKey = `quantum_exec_${userId || 'default'}_${today}`;
+      const existingExec = localStorage.getItem(execKey);
+      let execList: (string | number)[] = [];
+      if (existingExec) {
+        try { execList = JSON.parse(existingExec); } catch {}
+      }
+      if (newCompleted) {
+        if (!execList.map(String).includes(stringTaskId)) {
+          execList.push(stringTaskId);
+        }
+      } else {
+        execList = execList.filter(id => String(id) !== stringTaskId);
+      }
+      localStorage.setItem(execKey, JSON.stringify(execList));
+      localStorage.setItem(`quantum_exec_${today}`, JSON.stringify(execList));
+
+      // Sync with timeline completions used by CommandDeck
+      const timelineKey = `quantum_pulse_timeline_completions_${userId || 'default'}`;
+      const existingTimeline = localStorage.getItem(timelineKey);
+      let timelineMap: Record<string, string[]> = {};
+      if (existingTimeline) {
+        try { timelineMap = JSON.parse(existingTimeline); } catch {}
+      }
+      const currentDates = timelineMap[stringTaskId] || timelineMap[`tb-${stringTaskId}`] || [];
+      const updatedDates = newCompleted
+        ? Array.from(new Set([...currentDates, today]))
+        : currentDates.filter(d => d !== today);
+      timelineMap[stringTaskId] = updatedDates;
+      timelineMap[`tb-${stringTaskId}`] = updatedDates;
+      localStorage.setItem(timelineKey, JSON.stringify(timelineMap));
+      localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
     } catch (e) {
       console.warn("Failed to write completions to localStorage:", e);
     }
@@ -374,7 +465,6 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
           const breakdown = result.breakdown;
           const parts = [`Base: ${base} XP`];
           if (breakdown?.streakBonus > 0) parts.push(`Streak: +${breakdown.streakBonus} XP`);
-          if (breakdown?.archetypeBonus > 0) parts.push(`Archetype: +${breakdown.archetypeBonus} XP`);
 
           import('react-hot-toast').then(({ default: toast }) => {
             toast.success(`🎉 Routine Mastered! +${xpEarned} XP Total (${parts.join(' | ')})`);
@@ -411,6 +501,51 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
           if (inserted) {
             setCompletions(prev => prev.map(c => String(c.task_id) === stringTaskId ? inserted : c));
           }
+        }
+
+        if (newCompleted) {
+          const task = tasks.find(t => String(t.id) === stringTaskId);
+          const base = task?.task_target === 'High' ? 100 : (task?.task_target === 'Low' ? 40 : 60);
+          const start = task?.start_time || '09:00';
+          const duration = task?.duration_minutes || 45;
+
+          const logEntry = {
+            id: Math.random().toString(36).substring(2),
+            task_id: stringTaskId,
+            title: task?.name || 'Protocol Task',
+            pillar: task?.pillar || 'Mind',
+            scheduled_start: start,
+            scheduled_end: calculateEndTime(start, duration),
+            scheduled_duration: duration,
+            started_at: new Date().toISOString(),
+            ended_at: new Date().toISOString(),
+            duration_spent: duration,
+            status: 'completed',
+            reason: 'Completed via Timetable Hub',
+            xp_base: base,
+            xp_max_assigned: base,
+            xp_earned: base,
+            date: today
+          };
+
+          await Promise.allSettled([
+            supabase.from('executions').insert([{
+              user_id: activeUid,
+              task_id: stringTaskId,
+              date_string: today
+            }]),
+            (async () => {
+              const { data: profileData } = await supabase.from('profiles').select('settings').eq('id', activeUid).single();
+              const currentSettings = profileData?.settings || {};
+              const existingLogs = Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : [];
+              await supabase.from('profiles').update({
+                settings: {
+                  ...currentSettings,
+                  execution_logs: [...existingLogs, logEntry]
+                }
+              }).eq('id', activeUid);
+            })()
+          ]);
         }
       }
     } catch (supaErr) {

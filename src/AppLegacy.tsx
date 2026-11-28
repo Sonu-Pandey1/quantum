@@ -22,6 +22,7 @@ const AiCounsel = React.lazy(() => import('./pages/AiCounsel').then(m => ({ defa
 const Onboarding = React.lazy(() => import('./pages/Onboarding').then(m => ({ default: m.Onboarding })));
 const DailyThoughtsPage = React.lazy(() => import('./pages/DailyThoughtsPage').then(m => ({ default: m.DailyThoughtsPage })));
 const MotivationalVideosPage = React.lazy(() => import('./pages/MotivationalVideosPage').then(m => ({ default: m.MotivationalVideosPage })));
+const TargetsHub = React.lazy(() => import('./pages/TargetsHub').then(m => ({ default: m.TargetsHub })));
 import { AuthScreen } from './components/AuthScreen';
 import { ProgressionProvider, useProgression } from './hooks/useProgression';
 import { LevelUpModal } from './components/LevelUpModal';
@@ -256,6 +257,17 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
               className="flex-1 h-full overflow-hidden bg-transparent"
             >
               <MotivationalVideosPage onBack={() => setCurrentView('dashboard')} />
+            </motion.div>
+          ) : currentView === 'targets' ? (
+            <motion.div 
+              key="targets"
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.3 }}
+              className="flex-1 h-full overflow-hidden bg-transparent"
+            >
+              <TargetsHub onBack={() => setCurrentView('dashboard')} />
             </motion.div>
           ) : (
             <motion.div 

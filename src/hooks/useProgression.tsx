@@ -181,6 +181,8 @@ export interface XpBreakdown {
   base: number;
   streakBonus: number;
   archetypeBonus: number;
+  phaseBonus?: number;
+  phaseName?: string;
   total: number;
 }
 
@@ -198,7 +200,7 @@ interface ProgressionContextType {
   loading: boolean;
   claimTimetableTaskXp: (taskId: string, pillar: Pillar, label: string, baseAmount: number) => Promise<{ awarded: boolean; xpEarned: number; breakdown: XpBreakdown }>;
   refuelStreakShield: (costXp?: number) => Promise<boolean>;
-  deductXp: (pillar: Pillar, reason: string, amount?: number) => Promise<number>;
+  deductXp: (target: Pillar | Partial<Record<Pillar, number>>, reason: string, amount?: number) => Promise<number>;
 }
 
 const ProgressionContext = createContext<ProgressionContextType | null>(null);
@@ -396,6 +398,78 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         lastActivityRef.current = dbLastAct;
         archetypeRef.current = dbArchetype;
         buffsRef.current = localBuffs.filter((b: Buff) => b.expiresAt > Date.now());
+
+        // ── Inactivity & Stagnation Entropy Check ────────────────────────────
+        // If user missed consecutive days exceeding shields, decay XP across pillars to eliminate zero-day immunity
+        const todayStr = format(new Date(), 'yyyy-MM-dd');
+        if (dbLastAct && dbLastAct !== todayStr) {
+          const diffDays = Math.round(
+            (new Date(todayStr).getTime() - new Date(dbLastAct).getTime()) / 86400000
+          );
+          if (diffDays >= 2) {
+            const lastDecayDate = dbSettings?.lastDecayDate;
+            if (lastDecayDate !== todayStr) {
+              const currentShields = dbSettings?.streakShields !== undefined
+                ? Number(dbSettings.streakShields)
+                : Math.min(3, Math.floor(dbStreak / 7));
+              const missedDays = diffDays - 1;
+              
+              if (missedDays > currentShields) {
+                const unshieldedDays = missedDays - currentShields;
+                // Decay 25 XP per pillar per unshielded day, capped at 100 XP max per pillar
+                const decayPerPillar = Math.min(100, unshieldedDays * 25);
+                let decayTotal = 0;
+                const decayedPillars = { ...dbPillarXp };
+                (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).forEach(p => {
+                  const curr = decayedPillars[p] || 0;
+                  const nextVal = Math.max(0, curr - decayPerPillar);
+                  decayTotal += (curr - nextVal);
+                  decayedPillars[p] = nextVal;
+                });
+
+                const newTotal = Math.max(0, dbTotalXp - decayTotal);
+                const updatedSettingsWithDecay = {
+                  ...dbSettings,
+                  streakShields: 0,
+                  lastDecayDate: todayStr,
+                  activeSlumpNotice: {
+                    missedDays,
+                    unshieldedDays,
+                    decayPerPillar,
+                    totalDecayed: decayTotal,
+                    date: todayStr,
+                  }
+                };
+
+                setPillarXp(decayedPillars);
+                setTotalXp(newTotal);
+                setStreakCount(0);
+                setSettings(updatedSettingsWithDecay);
+
+                pillarXpRef.current = decayedPillars;
+                totalXpRef.current = newTotal;
+                streakCountRef.current = 0;
+                settingsRef.current = updatedSettingsWithDecay;
+
+                if (supabase && user.id) {
+                  supabase.from('profiles').update({
+                    total_xp: newTotal,
+                    pillar_xp: decayedPillars,
+                    streak_count: 0,
+                    settings: updatedSettingsWithDecay
+                  }).eq('id', user.id).then();
+                }
+
+                import('react-hot-toast').then(({ default: toast }) => {
+                  toast.error(`⚠️ Stagnation Decay: ${unshieldedDays} unshielded zero-day(s). -${decayPerPillar} XP applied across pillars. Complete a 10-min Bare Minimum Floor to halt decay!`, {
+                    duration: 7000,
+                    icon: '🚨'
+                  });
+                }).catch(() => {});
+              }
+            }
+          }
+        }
       }
 
       if (!cancelled) setLoading(false);
@@ -521,13 +595,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     // 1. Streak bonus: 3+ consecutive days = 1.5×
     if (currentStreak >= 3) finalMultiplier *= 1.5;
 
-    // 2. Archetype boost: chosen archetype rewards matching pillar
-    const currentArchetype = archetypeRef.current;
-    if (currentArchetype === 'Technical Elite'  && pillar === 'Study')   finalMultiplier *= 1.2;
-    if (currentArchetype === 'Wealth Architect' && pillar === 'Finance') finalMultiplier *= 1.2;
-    if (currentArchetype === 'Vitality Vanguard' && pillar === 'Health') finalMultiplier *= 1.2;
-
-    // 3. Active buffs
+    // 2. Active buffs
     const activeBuffs = buffsRef.current.filter(b => b.expiresAt > Date.now() && (b.type === pillar || b.type === 'Global'));
     activeBuffs.forEach(b => { finalMultiplier *= b.multiplier; });
 
@@ -676,24 +744,17 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
     // Calculate detailed breakdown
     const currentStreak = streakCountRef.current;
-    const currentArchetype = archetypeRef.current;
-
     const baseEarned = baseAmount;
     const streakBonus = currentStreak >= 3 ? Math.floor(baseEarned * 0.5) : 0;
-    
-    let isMatchingArchetype = false;
-    if (currentArchetype === 'Technical Elite' && pillar === 'Study') isMatchingArchetype = true;
-    if (currentArchetype === 'Wealth Architect' && pillar === 'Finance') isMatchingArchetype = true;
-    if (currentArchetype === 'Vitality Vanguard' && pillar === 'Health') isMatchingArchetype = true;
 
-    const archetypeBonus = isMatchingArchetype ? Math.floor(baseEarned * 0.2) : 0;
-
-    const earned = await addXp(pillar, label, baseAmount);
+    // Standard task XP awarding based on priority target without archetype multipliers
+    const totalToAward = baseAmount;
+    const earned = await addXp(pillar, label, totalToAward);
 
     const breakdown: XpBreakdown = {
       base: baseEarned,
       streakBonus,
-      archetypeBonus,
+      archetypeBonus: 0,
       total: earned
     };
 
@@ -838,7 +899,11 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
-  const deductXp = useCallback(async (pillar: Pillar, reason: string, amount: number = 15): Promise<number> => {
+  const deductXp = useCallback(async (
+    target: Pillar | Partial<Record<Pillar, number>>,
+    reason: string,
+    amount?: number
+  ): Promise<number> => {
     let userId = userIdRef.current;
     if (!userId) {
       const user = await getSessionUser();
@@ -847,15 +912,34 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       userIdRef.current = userId;
     }
 
+    let penaltyMap: Partial<Record<Pillar, number>> = {};
+    if (typeof target === 'string') {
+      penaltyMap = { [target]: amount !== undefined ? amount : 15 };
+    } else {
+      penaltyMap = target;
+    }
+
+    let totalDeducted = 0;
+    const currentPillarXp = { ...pillarXpRef.current };
+    const updatedPillarXp = { ...currentPillarXp };
+
+    (Object.keys(penaltyMap) as Pillar[]).forEach(pillar => {
+      const pen = penaltyMap[pillar] || 0;
+      if (pen > 0) {
+        const currentVal = updatedPillarXp[pillar] || 0;
+        const newVal = Math.max(0, currentVal - pen);
+        const actualDeduction = currentVal - newVal;
+        updatedPillarXp[pillar] = newVal;
+        totalDeducted += actualDeduction;
+      }
+    });
+
     const currentTotal = totalXpRef.current;
-    const currentPillar = pillarXpRef.current[pillar] || 0;
-    const deductedPillar = Math.max(0, currentPillar - amount);
-    const deductedTotal = Math.max(0, currentTotal - amount);
+    const deductedTotal = Math.max(0, currentTotal - totalDeducted);
 
     totalXpRef.current = deductedTotal;
     setTotalXp(deductedTotal);
 
-    const updatedPillarXp: Record<Pillar, number> = { ...pillarXpRef.current, [pillar]: deductedPillar };
     pillarXpRef.current = updatedPillarXp;
     setPillarXp(updatedPillarXp);
 
@@ -868,16 +952,16 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
         await supabase.from('action_logs').insert({
           user_id: userId,
-          action_type: `Reel Scroll Cost: ${reason} (-${amount} XP)`,
-          pillar,
-          xp_earned: -amount,
+          action_type: `XP Deduction: ${reason} (-${totalDeducted} XP)`,
+          pillar: typeof target === 'string' ? target : 'Mind',
+          xp_earned: -totalDeducted,
         });
       } catch (e) {
         console.warn('deductXp DB sync error:', e);
       }
     }
 
-    return amount;
+    return totalDeducted;
   }, []);
 
   const closeLevelUp = useCallback(() => {

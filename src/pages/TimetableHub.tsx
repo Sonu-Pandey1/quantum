@@ -336,7 +336,7 @@ export function TimetableHub() {
               <div className="space-y-2">
                 {dayTasks.map(task => {
                   const cat = CATEGORIES.find(c => c.id === task.category) || CATEGORIES[4];
-                  const isCompleted = isToday && completions.find(c => c.task_id === task.id && c.completed);
+                  const isCompleted = isToday && completions.some(c => String(c.task_id) === String(task.id) && c.completed);
                   return (
                     <motion.div
                       key={task.id}

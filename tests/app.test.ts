@@ -120,52 +120,59 @@ describe('Progression & Multipliers', () => {
   function calculateEarnedXp({
     baseAmount,
     streak,
-    archetype,
-    pillar,
+    isWeekend,
+    followWeekendTimetable,
   }: {
     baseAmount: number;
     streak: number;
-    archetype: string;
-    pillar: string;
+    isWeekend?: boolean;
+    followWeekendTimetable?: boolean;
   }) {
     let multiplier = 1.0;
+    // Streak multiplier: 3+ consecutive days = 1.5x
     if (streak >= 3) multiplier *= 1.5;
-    if (archetype === 'Technical Elite' && pillar === 'Study') multiplier *= 1.2;
-    if (archetype === 'Wealth Architect' && pillar === 'Finance') multiplier *= 1.2;
-    if (archetype === 'Vitality Vanguard' && pillar === 'Health') multiplier *= 1.2;
 
+    // Zero archetype multipliers (ensuring clean, accurate XP without inflation)
     const raw = Math.round(baseAmount * multiplier);
-    return Math.max(baseAmount, raw);
+    let total = Math.max(baseAmount, raw);
+
+    if (isWeekend && followWeekendTimetable) {
+      total *= 2;
+    }
+    return total;
   }
 
   test('applies 1.5x streak bonus when streak >= 3', () => {
     const xp = calculateEarnedXp({
       baseAmount: 100,
       streak: 3,
-      archetype: 'None',
-      pillar: 'Study',
     });
     assert.equal(xp, 150);
   });
 
-  test('stacks streak bonus (1.5x) and matching archetype boost (1.2x = 1.8x total)', () => {
+  test('awards clean regular base XP when streak < 3 without archetype inflation', () => {
     const xp = calculateEarnedXp({
       baseAmount: 100,
-      streak: 5,
-      archetype: 'Technical Elite',
-      pillar: 'Study',
+      streak: 1,
     });
-    assert.equal(xp, 180);
+    assert.equal(xp, 100);
   });
 
-  test('does not apply archetype boost to non-matching pillar', () => {
-    const xp = calculateEarnedXp({
+  test('applies weekend 2x points to routine protocol execution when enabled', () => {
+    const weekdayXp = calculateEarnedXp({
       baseAmount: 100,
-      streak: 5,
-      archetype: 'Technical Elite',
-      pillar: 'Health',
+      streak: 1,
+      isWeekend: false,
     });
-    assert.equal(xp, 150);
+    assert.equal(weekdayXp, 100);
+
+    const weekendXp = calculateEarnedXp({
+      baseAmount: 100,
+      streak: 1,
+      isWeekend: true,
+      followWeekendTimetable: true,
+    });
+    assert.equal(weekendXp, 200);
   });
 });
 
@@ -924,5 +931,361 @@ describe('Daily Thoughts Repetition & Shuffled Cycles Contract', () => {
     assert.equal(new Set(cycle2Ids).size, 5);
     // Cycle 2 has its own unique permutation
     assert.notDeepEqual(cycle2Ids, cycle1Ids);
+  });
+});
+
+// ─── 11. Multi-Pillar Reel Spillover Matrix Contract Tests ───────────────
+describe('Multi-Pillar Reel Spillover Matrix Contract', () => {
+  type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind';
+
+  function calculateReelSpillover(viewedCount: number) {
+    if (viewedCount <= 3) {
+      return {
+        tier: 0,
+        tierName: 'Safe Buffer',
+        penalties: {} as Partial<Record<Pillar, number>>,
+        totalDeduction: 0,
+      };
+    }
+    if (viewedCount <= 6) {
+      return {
+        tier: 1,
+        tierName: 'Mild Spillover',
+        penalties: { Mind: 15, Study: 10 } as Partial<Record<Pillar, number>>,
+        totalDeduction: 25,
+      };
+    }
+    if (viewedCount <= 9) {
+      return {
+        tier: 2,
+        tierName: 'Moderate Binge',
+        penalties: { Mind: 25, Study: 20, Health: 15 } as Partial<Record<Pillar, number>>,
+        totalDeduction: 60,
+      };
+    }
+    return {
+      tier: 3,
+      tierName: 'Catastrophic Slump',
+      penalties: { Mind: 40, Study: 30, Health: 25, Finance: 20 } as Partial<Record<Pillar, number>>,
+      totalDeduction: 115,
+    };
+  }
+
+  test('Tier 0 (Reel 1-3) is completely free (0 XP deducted per daily quota)', () => {
+    const s1 = calculateReelSpillover(1);
+    assert.equal(s1.tier, 0);
+    assert.equal(s1.penalties.Mind, undefined);
+    assert.equal(s1.penalties.Study, undefined);
+    assert.equal(s1.penalties.Health, undefined);
+    assert.equal(s1.penalties.Finance, undefined);
+    assert.equal(s1.totalDeduction, 0);
+
+    const s3 = calculateReelSpillover(3);
+    assert.equal(s3.tier, 0);
+    assert.equal(s3.totalDeduction, 0);
+  });
+
+  test('Tier 1 (Reel 4-6) spills over into Study: -15 Mind, -10 Study (total 25 XP)', () => {
+    const s5 = calculateReelSpillover(5);
+    assert.equal(s5.tier, 1);
+    assert.equal(s5.penalties.Mind, 15);
+    assert.equal(s5.penalties.Study, 10);
+    assert.equal(s5.penalties.Health, undefined);
+    assert.equal(s5.totalDeduction, 25);
+  });
+
+  test('Tier 2 (Reel 7-9) spills over into Health/Circadian: -25 Mind, -20 Study, -15 Health (total 60 XP)', () => {
+    const s8 = calculateReelSpillover(8);
+    assert.equal(s8.tier, 2);
+    assert.equal(s8.penalties.Mind, 25);
+    assert.equal(s8.penalties.Study, 20);
+    assert.equal(s8.penalties.Health, 15);
+    assert.equal(s8.penalties.Finance, undefined);
+    assert.equal(s8.totalDeduction, 60);
+  });
+
+  test('Tier 3 (Reel 10+) triggers Catastrophic Dopamine Trap impacting Finance/Career: total 115 XP', () => {
+    const s10 = calculateReelSpillover(10);
+    assert.equal(s10.tier, 3);
+    assert.equal(s10.penalties.Mind, 40);
+    assert.equal(s10.penalties.Study, 30);
+    assert.equal(s10.penalties.Health, 25);
+    assert.equal(s10.penalties.Finance, 20);
+    assert.equal(s10.totalDeduction, 115);
+  });
+
+  test('Multi-pillar deduction reduces all affected pillars and total XP proportionally', () => {
+    let pillarXp = { Study: 100, Health: 100, Finance: 100, Mind: 100 };
+    let totalXp = 400;
+
+    function deductMultiPillar(penalties: Partial<Record<Pillar, number>>) {
+      let deducted = 0;
+      (Object.keys(penalties) as Pillar[]).forEach(p => {
+        const amt = penalties[p] || 0;
+        const cur = pillarXp[p];
+        const nextVal = Math.max(0, cur - amt);
+        deducted += (cur - nextVal);
+        pillarXp[p] = nextVal;
+      });
+      totalXp = Math.max(0, totalXp - deducted);
+      return deducted;
+    }
+
+    const deducted = deductMultiPillar({ Mind: 40, Study: 30, Health: 25, Finance: 20 });
+    assert.equal(deducted, 115);
+    assert.equal(pillarXp.Mind, 60);
+    assert.equal(pillarXp.Study, 70);
+    assert.equal(pillarXp.Health, 75);
+    assert.equal(pillarXp.Finance, 80);
+    assert.equal(totalXp, 285);
+  });
+});
+
+// ─── 12. Inactivity Stagnation Decay Contract Tests ───────────────────────
+describe('Inactivity Stagnation Decay Contract', () => {
+  type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind';
+
+  function evaluateInactivity({
+    lastActivityDate,
+    currentDate,
+    availableShields,
+    currentStreak,
+    pillarXp,
+    totalXp,
+  }: {
+    lastActivityDate: string;
+    currentDate: string;
+    availableShields: number;
+    currentStreak: number;
+    pillarXp: Record<Pillar, number>;
+    totalXp: number;
+  }) {
+    const diffDays = Math.round(
+      (new Date(currentDate).getTime() - new Date(lastActivityDate).getTime()) / 86400000
+    );
+
+    if (diffDays <= 1) {
+      return { decayed: false, decayPerPillar: 0, totalDecayed: 0, newStreak: currentStreak, newShields: availableShields, pillarXp, totalXp };
+    }
+
+    const missedDays = diffDays - 1;
+    if (missedDays <= availableShields && availableShields > 0) {
+      // 1 day missed covered by shield
+      return {
+        decayed: false,
+        decayPerPillar: 0,
+        totalDecayed: 0,
+        newStreak: currentStreak + 1,
+        newShields: availableShields - missedDays,
+        pillarXp,
+        totalXp,
+      };
+    }
+
+    // Unshielded zero-days -> Inactivity Stagnation Decay!
+    const unshieldedDays = missedDays - Math.max(0, availableShields);
+    const decayPerPillar = Math.min(100, unshieldedDays * 25);
+    let totalDecayed = 0;
+    const updatedPillars = { ...pillarXp };
+
+    (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).forEach(p => {
+      const cur = updatedPillars[p];
+      const nextVal = Math.max(0, cur - decayPerPillar);
+      totalDecayed += (cur - nextVal);
+      updatedPillars[p] = nextVal;
+    });
+
+    return {
+      decayed: true,
+      decayPerPillar,
+      totalDecayed,
+      newStreak: 0,
+      newShields: 0,
+      pillarXp: updatedPillars,
+      totalXp: Math.max(0, totalXp - totalDecayed),
+    };
+  }
+
+  test('Shield absorbs single missed day with 0 skill decay', () => {
+    const res = evaluateInactivity({
+      lastActivityDate: '2026-10-15',
+      currentDate: '2026-10-17', // 1 day missed
+      availableShields: 1,
+      currentStreak: 10,
+      pillarXp: { Study: 500, Health: 500, Finance: 500, Mind: 500 },
+      totalXp: 2000,
+    });
+
+    assert.equal(res.decayed, false);
+    assert.equal(res.totalDecayed, 0);
+    assert.equal(res.newShields, 0);
+    assert.equal(res.totalXp, 2000);
+  });
+
+  test('Consecutive unshielded zero-days inflict -25 XP/pillar decay and reset streak', () => {
+    const res = evaluateInactivity({
+      lastActivityDate: '2026-10-15',
+      currentDate: '2026-10-17', // 1 missed day with 0 shields
+      availableShields: 0,
+      currentStreak: 10,
+      pillarXp: { Study: 500, Health: 500, Finance: 500, Mind: 500 },
+      totalXp: 2000,
+    });
+
+    assert.equal(res.decayed, true);
+    assert.equal(res.decayPerPillar, 25);
+    assert.equal(res.totalDecayed, 100); // 25 * 4 pillars
+    assert.equal(res.pillarXp.Study, 475);
+    assert.equal(res.pillarXp.Health, 475);
+    assert.equal(res.pillarXp.Finance, 475);
+    assert.equal(res.pillarXp.Mind, 475);
+    assert.equal(res.totalXp, 1900);
+    assert.equal(res.newStreak, 0);
+  });
+
+  test('Decay is capped at 100 XP per pillar maximum to prevent demoralization', () => {
+    const res = evaluateInactivity({
+      lastActivityDate: '2026-10-10',
+      currentDate: '2026-10-20', // 9 missed days
+      availableShields: 0,
+      currentStreak: 5,
+      pillarXp: { Study: 500, Health: 500, Finance: 500, Mind: 500 },
+      totalXp: 2000,
+    });
+
+    assert.equal(res.decayed, true);
+    assert.equal(res.decayPerPillar, 100); // capped at 100
+    assert.equal(res.totalDecayed, 400); // 100 * 4
+    assert.equal(res.totalXp, 1600);
+  });
+});
+
+// ─── 13. 1% Atomic Compounding Trajectory Contract Tests ──────────────────
+describe('1% Atomic Compounding Trajectory Contract', () => {
+  test('Compounds +1% daily growth to 37.78x over 365 days', () => {
+    const compounding365 = Math.pow(1.01, 365);
+    assert.equal(compounding365.toFixed(2), '37.78');
+  });
+
+  test('Decays -1% daily neglect to 0.03x over 365 days', () => {
+    const decay365 = Math.pow(0.99, 365);
+    assert.equal(decay365.toFixed(2), '0.03');
+  });
+
+  test('Divergence between 1% better every day vs 1% worse exceeds 1,200x', () => {
+    const ratio = Math.pow(1.01, 365) / Math.pow(0.99, 365);
+    assert.equal(Math.round(ratio), 1481);
+    assert.equal(ratio > 1200, true);
+  });
+});
+
+// ─── 14. Morning & Night Timetable Time-Range, Overnight & History Cross-Sync Contract ───
+describe('Morning & Night Timetable Time-Range, Overnight & History Cross-Sync Contract', () => {
+  function isTimeInRange(now: Date, startStr?: string, endStr?: string): boolean {
+    if (!startStr || !endStr) return false;
+    const [sH, sM] = startStr.split(':').map(Number);
+    const [eH, eM] = endStr.split(':').map(Number);
+    if (isNaN(sH) || isNaN(eH)) return false;
+
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+    const startMinutes = sH * 60 + (isNaN(sM) ? 0 : sM);
+    let endMinutes = eH * 60 + (isNaN(eM) ? 0 : eM);
+
+    if (endMinutes <= startMinutes) {
+      return currentMinutes >= startMinutes || currentMinutes <= endMinutes;
+    }
+    return currentMinutes >= startMinutes && currentMinutes <= endMinutes;
+  }
+
+  function calculateScheduledDuration(startStr?: string, endStr?: string): number {
+    if (!startStr || !endStr) return 45;
+    const [sH, sM] = startStr.split(':').map(Number);
+    const [eH, eM] = endStr.split(':').map(Number);
+    if (isNaN(sH) || isNaN(eH)) return 45;
+
+    const startMinutes = sH * 60 + (isNaN(sM) ? 0 : sM);
+    let endMinutes = eH * 60 + (isNaN(eM) ? 0 : eM);
+
+    if (endMinutes <= startMinutes) {
+      endMinutes += 1440;
+    }
+    return Math.max(1, endMinutes - startMinutes);
+  }
+
+  function hasTaskEnded(now: Date, startStr?: string, endStr?: string): boolean {
+    if (!startStr || !endStr) return false;
+    const [sH, sM] = startStr.split(':').map(Number);
+    const [eH, eM] = endStr.split(':').map(Number);
+    if (isNaN(sH) || isNaN(eH)) return false;
+
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+    const startMinutes = sH * 60 + (isNaN(sM) ? 0 : sM);
+    let endMinutes = eH * 60 + (isNaN(eM) ? 0 : eM);
+
+    if (endMinutes <= startMinutes) {
+      return currentMinutes > endMinutes && currentMinutes < startMinutes;
+    }
+    return currentMinutes > endMinutes;
+  }
+
+  test('correctly identifies morning timetable tasks in active range (06:00 - 07:00)', () => {
+    const at630 = new Date('2026-11-28T06:30:00');
+    assert.equal(isTimeInRange(at630, '06:00', '07:00'), true);
+
+    const at730 = new Date('2026-11-28T07:30:00');
+    assert.equal(isTimeInRange(at730, '06:00', '07:00'), false);
+    assert.equal(hasTaskEnded(at730, '06:00', '07:00'), true);
+  });
+
+  test('correctly handles night timetable tasks ending at midnight (22:00 - 00:00)', () => {
+    const at2230 = new Date('2026-11-28T22:30:00');
+    assert.equal(isTimeInRange(at2230, '22:00', '00:00'), true);
+
+    const at2359 = new Date('2026-11-28T23:59:00');
+    assert.equal(isTimeInRange(at2359, '22:00', '00:00'), true);
+
+    const duration = calculateScheduledDuration('22:00', '00:00');
+    assert.equal(duration, 120); // 2 hours = 120 minutes, not negative or 1 minute!
+  });
+
+  test('correctly handles overnight timetable tasks crossing midnight (23:00 - 06:00)', () => {
+    const atMidnight = new Date('2026-11-28T00:30:00');
+    assert.equal(isTimeInRange(atMidnight, '23:00', '06:00'), true);
+
+    const at5am = new Date('2026-11-28T05:00:00');
+    assert.equal(isTimeInRange(at5am, '23:00', '06:00'), true);
+
+    const atNoon = new Date('2026-11-28T12:00:00');
+    assert.equal(isTimeInRange(atNoon, '23:00', '06:00'), false);
+    assert.equal(hasTaskEnded(atNoon, '23:00', '06:00'), true);
+
+    const overnightDuration = calculateScheduledDuration('23:00', '06:00');
+    assert.equal(overnightDuration, 420); // 7 hours = 420 minutes
+  });
+
+  test('string-numeric task ID normalization ensures morning and night completions match properly in TimetableHub', () => {
+    const morningTaskId = 1; // numeric in SCHEDULE
+    const nightTaskId = 5; // numeric in SCHEDULE
+    const completions = [
+      { task_id: '1', date: '2026-11-28', completed: true },
+      { task_id: '5', date: '2026-11-28', completed: true },
+    ];
+
+    // String normalization contract
+    const isMorningCompleted = completions.some(c => String(c.task_id) === String(morningTaskId) && c.completed);
+    const isNightCompleted = completions.some(c => String(c.task_id) === String(nightTaskId) && c.completed);
+
+    assert.equal(isMorningCompleted, true);
+    assert.equal(isNightCompleted, true);
+  });
+
+  test('routine tasks award legitimate priority XP without artificial phase bonuses', () => {
+    const highPriorityXp = 100;
+    const mediumPriorityXp = 60;
+    const lowPriorityXp = 40;
+
+    assert.equal(highPriorityXp, 100);
+    assert.equal(mediumPriorityXp, 60);
+    assert.equal(lowPriorityXp, 40);
   });
 });

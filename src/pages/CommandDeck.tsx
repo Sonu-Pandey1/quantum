@@ -12,6 +12,7 @@ import { supabase } from '../lib/supabaseClient';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 import { EngineCard } from '../components/EngineCard';
+import { AIMentorWidget } from '../components/AIMentorWidget';
 import { type BioMission, DEFAULT_PROTOCOLS } from '../lib/bioProtocols';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
 
@@ -110,14 +111,14 @@ class EngineErrorBoundary extends React.Component<{ children: React.ReactNode },
 }
 
 const DEFAULT_TIMELINE: TimetableBlock[] = [
-  { id: 'tb-1', start: '06:00', end: '07:30', title: 'Physical Conditioning & Mobility', pillar: 'Health', priority: 'High', completedDates: [] },
-  { id: 'tb-2', start: '09:30', end: '13:30', title: 'Core Technical Architecture (CDS / RAP)', pillar: 'Study', priority: 'High', completedDates: [] },
-  { id: 'tb-3', start: '15:00', end: '18:00', title: 'Full-Stack / ABAP RAP Pipeline', pillar: 'Study', priority: 'High', completedDates: [] },
-  { id: 'tb-4', start: '19:30', end: '21:00', title: 'Algorithm & System Design Mastery', pillar: 'Study', priority: 'High', completedDates: [] },
-  { id: 'tb-5', start: '22:00', end: '22:45', title: 'Decompression & Daily Retrospective', pillar: 'Mind', priority: 'Medium', completedDates: [] },
+  { id: 'tb-1', start: '06:00', end: '07:00', title: 'Morning Routine & Movement', pillar: 'Health', priority: 'High', completedDates: [] },
+  { id: 'tb-2', start: '09:00', end: '12:00', title: 'Deep Work Block 1', pillar: 'Study', priority: 'High', completedDates: [] },
+  { id: 'tb-3', start: '13:00', end: '17:00', title: 'Deep Work Block 2 & Communications', pillar: 'Finance', priority: 'Medium', completedDates: [] },
+  { id: 'tb-4', start: '18:00', end: '20:00', title: 'Skill Development', pillar: 'Study', priority: 'High', completedDates: [] },
+  { id: 'tb-5', start: '20:00', end: '22:00', title: 'Decompression & Review', pillar: 'Mind', priority: 'Medium', completedDates: [] },
 ];
 
-function getSystemTimetableTasks(authId: string | null, displayName?: string, settingsTimetable?: any[]): any[] | null {
+function getSystemTimetableTasks(authId: string | null, displayName?: string, settingsTimetable?: any[]): any[] {
   // 1. Prioritize live Supabase profile settings if available
   if (Array.isArray(settingsTimetable) && settingsTimetable.length > 0) {
     return settingsTimetable;
@@ -138,7 +139,14 @@ function getSystemTimetableTasks(authId: string | null, displayName?: string, se
       } catch {}
     }
   }
-  return null;
+  return DEFAULT_TIMELINE.map(t => ({
+    id: t.id.replace('tb-', ''),
+    start: t.start,
+    end: t.end,
+    title: t.title,
+    pillar: t.pillar,
+    task_target: t.priority
+  }));
 }
 
 function getSystemTodos(authId: string | null, displayName?: string, settingsTodos?: ProtocolTodoItem[]): ProtocolTodoItem[] {
@@ -188,12 +196,13 @@ function getSystemTodos(authId: string | null, displayName?: string, settingsTod
 
 function loadTodayTimeline(authId: string | null, displayName: string, settingsTimetable?: any[]): TimetableBlock[] {
   const todayDay = new Date().getDay();
-  const systemTasks = getSystemTimetableTasks(authId, displayName, settingsTimetable);
+  const rawTasks = getSystemTimetableTasks(authId, displayName, settingsTimetable);
+  const todayStr = new Date().toISOString().split('T')[0];
 
   let completionsMap: Record<string, string[]> = {};
   const completionKeys = [
     authId ? `quantum_pulse_timeline_completions_${authId}` : null,
-    `quantum_pulse_timeline_completions_${displayName || 'operator'}`,
+    displayName ? `quantum_pulse_timeline_completions_${displayName}` : null,
     `quantum_pulse_timeline_completions_default`,
   ].filter(Boolean) as string[];
 
@@ -209,48 +218,79 @@ function loadTodayTimeline(authId: string | null, displayName: string, settingsT
     }
   }
 
-  const oldKeys = [
-    authId ? `quantum_pulse_timeline_${authId}` : null,
-    `quantum_pulse_timeline_${displayName || 'operator'}`,
-    `quantum_pulse_timeline_default`,
+  // Scan all daily completion and execution keys to catch any task marked in Engine or TimetableHub
+  const doneIds = new Set<string>();
+
+  const dailyCompKeys = [
+    authId ? `quantum_daily_completions_${authId}_${todayStr}` : null,
+    displayName ? `quantum_daily_completions_${displayName}_${todayStr}` : null,
+    `quantum_daily_completions_default_${todayStr}`,
+    `quantum_daily_completions_${todayStr}`,
   ].filter(Boolean) as string[];
 
-  for (const k of oldKeys) {
-    const old = localStorage.getItem(k);
-    if (old) {
+  dailyCompKeys.forEach(k => {
+    const raw = localStorage.getItem(k);
+    if (raw) {
       try {
-        const parsed = JSON.parse(old);
+        const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          parsed.forEach((b: any) => {
-            if (b.id && Array.isArray(b.completedDates)) {
-              completionsMap[b.id] = Array.from(new Set([...(completionsMap[b.id] || []), ...b.completedDates]));
-            }
+          parsed.forEach((c: any) => {
+            if (c.completed !== false && c.task_id) doneIds.add(String(c.task_id));
           });
         }
       } catch {}
     }
-  }
+  });
 
-  if (systemTasks && systemTasks.length > 0) {
-    const filtered = systemTasks.filter((t: any) => t.dayOfWeek === undefined || t.dayOfWeek === null || t.dayOfWeek === todayDay);
-    if (filtered.length > 0) {
-      filtered.sort((a: any, b: any) => (a.start || '00:00').localeCompare(b.start || '00:00'));
-      return filtered.map((t: any, idx: number) => {
-        const id = `tb-${t.id || idx}`;
-        return {
-          id,
-          start: t.start || '09:00',
-          end: t.end || '10:00',
-          title: t.title || 'Focus Protocol',
-          pillar: (t.pillar || (t.category === 'gym' ? 'Health' : t.category === 'study' ? 'Study' : t.category === 'work' ? 'Finance' : 'Mind')) as Pillar,
-          priority: (t.task_target || 'High') as 'High' | 'Medium' | 'Low',
-          completedDates: completionsMap[id] || [],
-        };
-      });
+  const execKeys = [
+    authId ? `quantum_exec_${authId}_${todayStr}` : null,
+    displayName ? `quantum_exec_${displayName}_${todayStr}` : null,
+    `quantum_exec_default_${todayStr}`,
+    `quantum_exec_${todayStr}`,
+  ].filter(Boolean) as string[];
+
+  execKeys.forEach(k => {
+    const raw = localStorage.getItem(k);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) parsed.forEach(id => doneIds.add(String(id)));
+      } catch {}
     }
-  }
+  });
 
-  return DEFAULT_TIMELINE;
+  const filtered = rawTasks.filter((t: any) => t.dayOfWeek === undefined || t.dayOfWeek === null || t.dayOfWeek === todayDay);
+  const tasksToUse = filtered.length > 0 ? filtered : rawTasks;
+  tasksToUse.sort((a: any, b: any) => (a.start || '00:00').localeCompare(b.start || '00:00'));
+
+  return tasksToUse.map((t: any, idx: number) => {
+    const rawId = String(t.id !== undefined && t.id !== null ? t.id : idx + 1);
+    const id = rawId.startsWith('tb-') ? rawId : `tb-${rawId}`;
+
+    const isDoneToday = doneIds.has(rawId) ||
+                        doneIds.has(id) ||
+                        completionsMap[id]?.includes(todayStr) ||
+                        completionsMap[rawId]?.includes(todayStr);
+
+    const dates = Array.from(new Set([
+      ...(completionsMap[id] || []),
+      ...(completionsMap[rawId] || []),
+      ...(isDoneToday ? [todayStr] : [])
+    ]));
+
+    const pillar = (t.pillar || (t.category === 'gym' ? 'Health' : t.category === 'study' ? 'Study' : t.category === 'work' ? 'Finance' : 'Mind')) as Pillar;
+    const priority = (t.task_target || t.priority || 'High') as 'High' | 'Medium' | 'Low';
+
+    return {
+      id,
+      start: t.start || t.start_time || '09:00',
+      end: t.end || t.end_time || '10:00',
+      title: t.title || t.name || `Task ${idx + 1}`,
+      pillar,
+      priority,
+      completedDates: dates,
+    };
+  });
 }
 
 function isTodoDoneToday(t: ProtocolTodoItem, todayStr: string): boolean {
@@ -891,31 +931,128 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const updatedTimeline = timeline.map(b => b.id === block.id ? { ...b, completedDates: updatedDates } : b);
     setTimeline(updatedTimeline);
 
+    const rawId = block.id.startsWith('tb-') ? block.id.replace('tb-', '') : block.id;
+
     const completionsMap: Record<string, string[]> = {};
-    updatedTimeline.forEach(b => { completionsMap[b.id] = b.completedDates; });
+    updatedTimeline.forEach(b => { 
+      completionsMap[b.id] = b.completedDates;
+      const rId = b.id.startsWith('tb-') ? b.id.replace('tb-', '') : b.id;
+      completionsMap[rId] = b.completedDates;
+    });
     localStorage.setItem(`quantum_pulse_timeline_completions_${uid}`, JSON.stringify(completionsMap));
     localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(completionsMap));
     if (authUserId) {
       localStorage.setItem(`quantum_pulse_timeline_completions_${authUserId}`, JSON.stringify(completionsMap));
     }
 
+    // Cross-sync with quantum_daily_completions_* and quantum_exec_*
+    try {
+      const compKey = `quantum_daily_completions_${uid}_${todayStr}`;
+      const existingCompStr = localStorage.getItem(compKey);
+      let compList: any[] = [];
+      if (existingCompStr) {
+        try { compList = JSON.parse(existingCompStr); } catch {}
+      }
+      const existingIdx = compList.findIndex(c => String(c.task_id) === rawId);
+      if (!done) {
+        const compObj = {
+          id: `comp-${rawId}-${Date.now()}`,
+          task_id: rawId,
+          date: todayStr,
+          completed: true,
+          completed_at: new Date().toISOString()
+        };
+        if (existingIdx >= 0) compList[existingIdx] = compObj;
+        else compList.push(compObj);
+      } else {
+        compList = compList.filter(c => String(c.task_id) !== rawId);
+      }
+      localStorage.setItem(compKey, JSON.stringify(compList));
+      localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
+      localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
+      if (authUserId) {
+        localStorage.setItem(`quantum_daily_completions_${authUserId}_${todayStr}`, JSON.stringify(compList));
+      }
+
+      // Exec key
+      const execKey = `quantum_exec_${uid}_${todayStr}`;
+      const existingExecStr = localStorage.getItem(execKey);
+      let execList: any[] = [];
+      if (existingExecStr) {
+        try { execList = JSON.parse(existingExecStr); } catch {}
+      }
+      if (!done) {
+        if (!execList.map(String).includes(rawId)) execList.push(rawId);
+      } else {
+        execList = execList.filter(id => String(id) !== rawId);
+      }
+      localStorage.setItem(execKey, JSON.stringify(execList));
+      localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(execList));
+      localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(execList));
+      if (authUserId) {
+        localStorage.setItem(`quantum_exec_${authUserId}_${todayStr}`, JSON.stringify(execList));
+      }
+    } catch (e) {}
+
+    // Dispatch update so EngineCard & useTimetable refresh instantly
+    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+
     if (!done) {
       audio.playSuccess();
-      const earned = block.priority === 'High' ? 60 : 40;
-      await addXp(block.pillar, `Timeline Block: ${block.title}`, earned);
+      const baseEarned = block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60);
+      const earned = await addXp(block.pillar, `Timeline Block: ${block.title}`, baseEarned);
       toast.success(`⚡ Block Executed! +${earned} ${block.pillar} XP`);
+
+      // Log execution history into profile settings
+      const logEntry = {
+        id: Math.random().toString(36).substring(2),
+        task_id: rawId,
+        title: block.title,
+        pillar: block.pillar,
+        scheduled_start: block.start,
+        scheduled_end: block.end,
+        scheduled_duration: 60,
+        started_at: new Date().toISOString(),
+        ended_at: new Date().toISOString(),
+        duration_spent: 60,
+        status: 'completed',
+        reason: 'Executed via Timeline Deck',
+        xp_base: baseEarned,
+        xp_max_assigned: baseEarned,
+        xp_earned: earned,
+        date: todayStr
+      };
+
+      try {
+        const currentLogs = state.settings?.execution_logs || [];
+        await updateProfile({
+          settings: {
+            ...(state.settings || {}),
+            execution_logs: [...currentLogs, logEntry]
+          }
+        });
+      } catch (err) {
+        console.warn('Failed to update execution logs from deck:', err);
+      }
 
       if (supabase) {
         try {
           const { data: { session } } = await supabase.auth.getSession();
           if (session?.user) {
-            await supabase.from('daily_completions').upsert({
-              user_id: session.user.id,
-              date: todayStr,
-              task_id: block.id,
-              completed: true,
-              completed_at: new Date().toISOString(),
-            }, { onConflict: 'user_id,date,task_id' });
+            await Promise.allSettled([
+              supabase.from('daily_completions').upsert({
+                user_id: session.user.id,
+                date: todayStr,
+                task_id: rawId,
+                completed: true,
+                completed_at: new Date().toISOString(),
+              }, { onConflict: 'user_id,date,task_id' }),
+              supabase.from('executions').insert([{
+                user_id: session.user.id,
+                task_id: rawId,
+                date_string: todayStr
+              }])
+            ]);
           }
         } catch (e) {
           console.warn('Timeline sync warning:', e);
@@ -1038,6 +1175,15 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const handleSync = () => {
       setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable));
       setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
+      const isClaimed = [
+        `quantum_pulse_bonus_${uid}_${todayStr}`,
+        authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
+        `quantum_pulse_bonus_default_${todayStr}`,
+        `quantum_daily_bonus_${uid}_${todayStr}`,
+        authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
+        `quantum_daily_bonus_default_${todayStr}`,
+      ].filter(Boolean).some(k => localStorage.getItem(k as string) === 'true');
+      setBonusClaimed(isClaimed);
     };
 
     const handleTodoUpdate = (e: any) => {
@@ -1218,10 +1364,29 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   }, [habits, habitLogs, currentWeekDays]);
 
   // Daily Bonus Tier (based on real combined focus %)
-  const bonusClaimKey = `quantum_pulse_bonus_${uid}_${todayStr}`;
+  const bonusClaimKeys = useMemo(() => [
+    `quantum_pulse_bonus_${uid}_${todayStr}`,
+    authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
+    `quantum_pulse_bonus_default_${todayStr}`,
+    `quantum_daily_bonus_${uid}_${todayStr}`,
+    authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
+    `quantum_daily_bonus_default_${todayStr}`,
+  ].filter(Boolean) as string[], [uid, authUserId, todayStr]);
+
   const [bonusClaimed, setBonusClaimed] = useState<boolean>(() => {
-    return localStorage.getItem(bonusClaimKey) === 'true';
+    const defaultKeys = [
+      `quantum_pulse_bonus_${uid}_${todayStr}`,
+      `quantum_pulse_bonus_default_${todayStr}`,
+      `quantum_daily_bonus_${uid}_${todayStr}`,
+      `quantum_daily_bonus_default_${todayStr}`,
+    ];
+    return defaultKeys.some(k => localStorage.getItem(k) === 'true');
   });
+
+  useEffect(() => {
+    const isClaimed = bonusClaimKeys.some(k => localStorage.getItem(k) === 'true');
+    setBonusClaimed(isClaimed);
+  }, [bonusClaimKeys, todayStr]);
 
   const dailyBonusTier = useMemo(() => {
     const pct = todayFocus.pct;
@@ -1237,10 +1402,27 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     if (!dailyBonusTier.eligible || bonusClaimed) return;
     audio.playSuccess();
     setBonusClaimed(true);
-    localStorage.setItem(bonusClaimKey, 'true');
+    bonusClaimKeys.forEach(k => {
+      try { localStorage.setItem(k, 'true'); } catch {}
+    });
+
     await addXp('Mind', `Daily Bonus: ${dailyBonusTier.name}`, dailyBonusTier.bonusXp);
     toast.success(`🎉 Claimed Daily Bonus! +${dailyBonusTier.bonusXp} Mind XP`);
     setDebriefOpen(true);
+
+    if (supabase && authUserId) {
+      try {
+        await supabase.from('daily_bonus_log').insert({
+          user_id: authUserId,
+          date: todayStr,
+          tier: dailyBonusTier.name.toLowerCase(),
+          bonus_multiplier: 1.0
+        });
+      } catch (e) {
+        console.warn("Supabase bonus log warning:", e);
+      }
+    }
+    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
   };
 
   // ── Modals: Add / Edit Habit ─────────────────────────────────────────
@@ -1563,6 +1745,13 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           </div>
         </div>
       </div>
+
+      {/* ─── 360° AUTONOMOUS AI MENTOR OVERSEER & 1% COMPOUNDING WIDGET ─── */}
+      <AIMentorWidget 
+        onNavigateToTimetable={() => { if (onNavigate) onNavigate('strategic_control'); }}
+        onNavigateToVideos={() => { if (onNavigate) onNavigate('videos'); }}
+        onNavigateToTargets={() => { if (onNavigate) onNavigate('targets'); }}
+      />
 
       {/* ─── DAILY THOUGHT PROTOCOL (BELOW BTNS & ABOVE THE ENGINE) ─── */}
       <div 
@@ -1929,10 +2118,10 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-white flex items-center gap-2">
-              <Calendar size={16} className="text-primary" /> Daily Execution Timeline
+              <Calendar size={16} className="text-primary" /> Daily Execution Timetable
             </h3>
             <p className="text-[10px] text-zinc-400 mt-0.5">
-              Scheduled protocol blocks and today's active tasks from System Configuration
+              Real-time timetable blocks synchronized directly with the Progression Engine and Timetable Hub
             </p>
           </div>
           <div className="flex items-center gap-2.5">
@@ -2006,7 +2195,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                     </div>
                   </div>
                   <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white/5 text-zinc-300 shrink-0">
-                    +{block.priority === 'High' ? 60 : 40} XP
+                    +{block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP
                   </span>
                 </div>
               );

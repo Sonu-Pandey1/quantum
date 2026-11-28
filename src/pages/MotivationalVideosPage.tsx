@@ -71,7 +71,8 @@ import {
   DAILY_REELS_LIMIT,
   getDailyViewedReelIds,
   recordDailyReelView,
-  shuffleVideos
+  shuffleVideos,
+  calculateReelSpillover
 } from '../lib/motivationalVideos';
 import { useProgression } from '../hooks/useProgression';
 import { audio } from '../lib/audio';
@@ -106,7 +107,7 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
   });
 
   const [activeCategory, setActiveCategory] = useState<'All' | VideoCategory>('All');
-  const [viewMode, setViewMode] = useState<'reels' | 'grid'>('reels');
+  const [viewMode, setViewMode] = useState<'reels' | 'grid'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -191,34 +192,47 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
     }
   };
 
-  // Deduct 15 XP for viewing or scrolling to each reel
-  const handleApplyDopamineCost = async (video: MotivationalVideo) => {
+  // Deduct XP with Multi-Pillar Spillover (Mind, Study, Health, Finance)
+  const handleApplyDopamineCost = async (video: MotivationalVideo, currentViewCount: number = 1) => {
     if (video.xpDeducted) return;
 
     audio.playClick();
     try {
-      await deductXp('Mind', video.title, 15);
+      const spillover = calculateReelSpillover(currentViewCount);
+      if (spillover.totalDeduction > 0) {
+        await deductXp(spillover.penalties, video.title);
+      }
       
       const updated = videos.map(v => 
         v.id === video.id ? { ...v, watched: true, xpDeducted: true } : v
       );
       await persistVideos(updated);
 
-      toast('Reel Viewed: -15 Mind XP Deducted 📉', {
-        icon: '⚠️',
-        duration: 3500,
-        style: {
-          border: '1px solid rgba(239, 68, 68, 0.4)',
-          background: '#140c10',
-          color: '#f87171',
-        },
-      });
+      if (spillover.tier === 0 || spillover.totalDeduction === 0) {
+        toast(`✨ Free Daily Buffer (${currentViewCount}/3 Reels): 0 XP Deducted`, {
+          icon: '🎁',
+          duration: 3500,
+          style: {
+            border: '1px solid rgba(59, 130, 246, 0.4)',
+            background: '#0d131f',
+            color: '#60a5fa',
+          },
+        });
+      } else {
+        const parts = Object.entries(spillover.penalties)
+          .map(([p, amt]) => `-${amt} ${p}`)
+          .join(', ');
+        toast.error(`⚠️ Reel Spillover (${spillover.tierName}): ${parts} XP Deducted!`, {
+          duration: 5500,
+          icon: spillover.tier >= 2 ? '🚨' : '⚠️',
+        });
+      }
     } catch (err) {
       console.error('Error applying reel XP deduction:', err);
     }
   };
 
-  // Trigger -15 XP deduction and track daily reel count (max 10 reels/day) on view or scroll
+  // Trigger XP deduction and track daily reel count (max 10 reels/day) on view or scroll
   useEffect(() => {
     if (viewMode !== 'reels') return;
     const currentVideo = filteredVideos[activeIndex];
@@ -234,12 +248,12 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
     }
 
     // Record view in daily quota
-    recordDailyReelView(currentVideo.id, userId);
+    const recordResult = recordDailyReelView(currentVideo.id, userId);
     setDailyViewedIds(getDailyViewedReelIds(userId));
 
     // Deduct dopamine cost if not yet deducted
     if (!currentVideo.xpDeducted) {
-      handleApplyDopamineCost(currentVideo);
+      handleApplyDopamineCost(currentVideo, recordResult.viewedCount);
     }
   }, [activeIndex, viewMode, filteredVideos, userId]);
 

@@ -79,8 +79,60 @@ export const DEFAULT_MOTIVATIONAL_VIDEOS: MotivationalVideo[] = [
   },
 ];
 
-export const DAILY_REELS_LIMIT = 100;
+export const DAILY_REELS_LIMIT = 10;
 const VIDEOS_STORAGE_KEY = 'quantum_motivational_videos';
+
+export interface ReelSpilloverPenalty {
+  tier: 0 | 1 | 2 | 3;
+  tierName: 'Safe Buffer' | 'Mild Spillover' | 'Moderate Binge' | 'Catastrophic Slump';
+  penalties: Partial<Record<'Study' | 'Health' | 'Finance' | 'Mind', number>>;
+  totalDeduction: number;
+  interceptionWarning?: string;
+}
+
+/**
+ * Calculates cross-pillar spillover penalties based on daily reel count.
+ * - Reel 1-3 (Safe Free Buffer): 0 XP (Free daily quota - 0 XP deducted)
+ * - Reel 4-6 (Tier 1 Spillover): Mind: 15, Study: 10 XP (total 25 XP)
+ * - Reel 7-9 (Tier 2 Binge): Mind: 25, Study: 20, Health: 15 XP (total 60 XP)
+ * - Reel 10+ (Tier 3 Dopamine Trap): Mind: 40, Study: 30, Health: 25, Finance: 20 XP (total 115 XP)
+ */
+export function calculateReelSpillover(viewedCount: number): ReelSpilloverPenalty {
+  if (viewedCount <= 3) {
+    return {
+      tier: 0,
+      tierName: 'Safe Buffer',
+      penalties: {},
+      totalDeduction: 0,
+      interceptionWarning: `Safe Educational Buffer: Free daily reel (${viewedCount}/3). 0 XP deducted.`,
+    };
+  }
+  if (viewedCount <= 6) {
+    return {
+      tier: 1,
+      tierName: 'Mild Spillover',
+      penalties: { Mind: 15, Study: 10 },
+      totalDeduction: 25,
+      interceptionWarning: 'Dopamine baseline spiking. Working memory focus depleted (-15 Mind, -10 Study).',
+    };
+  }
+  if (viewedCount <= 9) {
+    return {
+      tier: 2,
+      tierName: 'Moderate Binge',
+      penalties: { Mind: 25, Study: 20, Health: 15 },
+      totalDeduction: 60,
+      interceptionWarning: 'Moderate Binge Alert! Sedentary posture and blue light are draining physical energy and sleep readiness (-25 Mind, -20 Study, -15 Health).',
+    };
+  }
+  return {
+    tier: 3,
+    tierName: 'Catastrophic Slump',
+    penalties: { Mind: 40, Study: 30, Health: 25, Finance: 20 },
+    totalDeduction: 115,
+    interceptionWarning: 'Critical Dopamine Trap: High-value career execution hours sacrificed to passive media consumption (-40 Mind, -30 Study, -25 Health, -20 Finance).',
+  };
+}
 
 /**
  * Returns today's ISO date string YYYY-MM-DD
