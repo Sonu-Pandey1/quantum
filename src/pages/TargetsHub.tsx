@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Target, Compass, Sparkles, TrendingUp, 
@@ -36,10 +36,10 @@ const DEFAULT_VISION: MacroVision = {
 };
 
 const DEFAULT_MILESTONES: PillarMilestone[] = [
-  { id: 'm-1', pillar: 'Study', title: 'Complete 100 Logic & Coding Challenges', currentValue: 24, targetValue: 100, unit: 'Problems', deadlineDays: 90, completed: false },
-  { id: 'm-2', pillar: 'Health', title: 'Consistent Gym Workouts (5x/week)', currentValue: 38, targetValue: 60, unit: 'Sessions', deadlineDays: 90, completed: false },
-  { id: 'm-3', pillar: 'Finance', title: 'Build & Ship 3 Monetizable Portfolio Assets', currentValue: 1, targetValue: 3, unit: 'Projects', deadlineDays: 90, completed: false },
-  { id: 'm-4', pillar: 'Mind', title: 'Maintain Safe Reel Quota (< 3 reels/day)', currentValue: 21, targetValue: 30, unit: 'Clean Days', deadlineDays: 30, completed: false },
+  { id: 'm-1', pillar: 'Study', title: 'Complete 100 Logic & Coding Challenges', currentValue: 0, targetValue: 100, unit: 'Problems', deadlineDays: 90, completed: false },
+  { id: 'm-2', pillar: 'Health', title: 'Consistent Gym Workouts (5x/week)', currentValue: 0, targetValue: 60, unit: 'Sessions', deadlineDays: 90, completed: false },
+  { id: 'm-3', pillar: 'Finance', title: 'Build & Ship 3 Monetizable Portfolio Assets', currentValue: 0, targetValue: 3, unit: 'Projects', deadlineDays: 90, completed: false },
+  { id: 'm-4', pillar: 'Mind', title: 'Maintain Safe Reel Quota (< 3 reels/day)', currentValue: 0, targetValue: 30, unit: 'Clean Days', deadlineDays: 30, completed: false },
 ];
 
 export function TargetsHub({ onBack }: { onBack?: () => void }) {
@@ -52,8 +52,36 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
   });
 
   const [milestones, setMilestones] = useState<PillarMilestone[]>(() => {
-    return state.settings?.pillarMilestones || DEFAULT_MILESTONES;
+    if (Array.isArray(state.settings?.pillarMilestones) && state.settings.pillarMilestones.length > 0) {
+      return state.settings.pillarMilestones;
+    }
+    try {
+      const localRaw =
+        localStorage.getItem(`quantum_targets_milestones_${userId}`) ||
+        localStorage.getItem('quantum_targets_milestones_default');
+      if (localRaw) {
+        const parsed = JSON.parse(localRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return DEFAULT_MILESTONES;
   });
+
+  useEffect(() => {
+    if (Array.isArray(state.settings?.pillarMilestones) && state.settings.pillarMilestones.length > 0) {
+      setMilestones(state.settings.pillarMilestones);
+    }
+  }, [state.settings?.pillarMilestones]);
+
+  useEffect(() => {
+    const handleTargetsUpdated = (e: any) => {
+      if (Array.isArray(e?.detail)) {
+        setMilestones(e.detail);
+      }
+    };
+    window.addEventListener('quantum_targets_updated', handleTargetsUpdated);
+    return () => window.removeEventListener('quantum_targets_updated', handleTargetsUpdated);
+  }, []);
 
   const [editingVision, setEditingVision] = useState(false);
   const [editVisionForm, setEditVisionForm] = useState<MacroVision>(vision);
@@ -66,10 +94,14 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
   const [newTarget, setNewTarget] = useState(10);
   const [newUnit, setNewUnit] = useState('Units');
 
-  // Save changes to profile settings
+  // Save changes to profile settings & local cache for offline cross-sync
   const persistTargets = async (updatedVision: MacroVision, updatedMilestones: PillarMilestone[]) => {
     setVision(updatedVision);
     setMilestones(updatedMilestones);
+    try {
+      localStorage.setItem(`quantum_targets_milestones_${userId}`, JSON.stringify(updatedMilestones));
+      localStorage.setItem('quantum_targets_milestones_default', JSON.stringify(updatedMilestones));
+    } catch {}
     try {
       await updateProfile({
         settings: {
@@ -122,6 +154,20 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
         };
       }
       return m;
+    });
+    await persistTargets(vision, updated);
+  };
+
+  const handleAdjustMilestone = async (id: string, delta: number) => {
+    audio.playClick();
+    const updated = milestones.map(m => {
+      if (m.id !== id) return m;
+      const nextVal = Math.max(0, Math.min(m.targetValue, m.currentValue + delta));
+      return {
+        ...m,
+        currentValue: nextVal,
+        completed: nextVal >= m.targetValue
+      };
     });
     await persistTargets(vision, updated);
   };
@@ -492,7 +538,23 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
                     <span className="font-mono text-textMuted">
                       {m.currentValue} / {m.targetValue} {m.unit}
                     </span>
-                    <span className="font-bold font-mono text-textMain">{progress}%</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => handleAdjustMilestone(m.id, -1)}
+                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-textMuted hover:text-white font-mono text-[10px]"
+                        title="Decrement progress"
+                      >
+                        -1
+                      </button>
+                      <button
+                        onClick={() => handleAdjustMilestone(m.id, 1)}
+                        className="px-1.5 py-0.5 rounded bg-primary/15 hover:bg-primary/25 text-primary font-mono text-[10px] font-bold"
+                        title="Increment progress"
+                      >
+                        +1
+                      </button>
+                      <span className="font-bold font-mono text-textMain ml-1">{progress}%</span>
+                    </div>
                   </div>
                   <div className="w-full h-1.5 rounded-full bg-white/5 overflow-hidden">
                     <div 

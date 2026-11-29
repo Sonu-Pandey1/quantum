@@ -16,6 +16,9 @@ import { EngineCard } from '../components/EngineCard';
 import { AIMentorWidget } from '../components/AIMentorWidget';
 import { type BioMission, DEFAULT_PROTOCOLS } from '../lib/bioProtocols';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
+import { getLocalDateString, calculateScheduledDurationMins, computeProportionalTaskXp, getWindowOrSessionDurationSpent } from '../lib/utils';
+import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
+import { getDailyViewedReelIds } from '../lib/motivationalVideos';
 
 // ─── TYPES ─────────────────────────────────────────────────────────────
 export type EnergyMode = 'peak' | 'normal' | 'survival';
@@ -40,6 +43,7 @@ export interface BioMetrics {
   weightKg: number;
   waterLiters: number;
   sleepHours: number;
+  sleepQuality?: number;
   dailyWin?: string;
   tomorrowPriority?: string;
 }
@@ -197,10 +201,89 @@ function getSystemTodos(authId: string | null, displayName?: string, settingsTod
   return [];
 }
 
+function getDoneIdsForDate(
+  dateStr: string,
+  authId: string | null,
+  displayName: string,
+  timelineBlocks?: TimetableBlock[],
+  execLogs?: any[]
+): Set<string> {
+  const doneIds = new Set<string>();
+
+  if (Array.isArray(timelineBlocks)) {
+    timelineBlocks.forEach(b => {
+      if (b.completedDates?.includes(dateStr)) {
+        doneIds.add(String(b.id));
+        if (String(b.id).startsWith('tb-')) doneIds.add(String(b.id).replace('tb-', ''));
+      }
+    });
+  }
+
+  const dailyCompKeys = [
+    authId ? `quantum_daily_completions_${authId}_${dateStr}` : null,
+    displayName ? `quantum_daily_completions_${displayName}_${dateStr}` : null,
+    `quantum_daily_completions_default_${dateStr}`,
+    `quantum_daily_completions_${dateStr}`,
+  ].filter(Boolean) as string[];
+
+  dailyCompKeys.forEach(k => {
+    const raw = localStorage.getItem(k);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((c: any) => {
+            if (c.completed !== false && c.task_id) {
+              const sid = String(c.task_id);
+              doneIds.add(sid);
+              doneIds.add(sid.startsWith('tb-') ? sid.replace('tb-', '') : `tb-${sid}`);
+            }
+          });
+        }
+      } catch {}
+    }
+  });
+
+  const execKeys = [
+    authId ? `quantum_exec_${authId}_${dateStr}` : null,
+    displayName ? `quantum_exec_${displayName}_${dateStr}` : null,
+    `quantum_exec_default_${dateStr}`,
+    `quantum_exec_${dateStr}`,
+  ].filter(Boolean) as string[];
+
+  execKeys.forEach(k => {
+    const raw = localStorage.getItem(k);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach(id => {
+            const sid = String(id);
+            doneIds.add(sid);
+            doneIds.add(sid.startsWith('tb-') ? sid.replace('tb-', '') : `tb-${sid}`);
+          });
+        }
+      } catch {}
+    }
+  });
+
+  if (Array.isArray(execLogs)) {
+    execLogs.forEach((l: any) => {
+      if (l.date === dateStr && l.status === 'completed' && l.task_id) {
+        const sid = String(l.task_id);
+        doneIds.add(sid);
+        doneIds.add(sid.startsWith('tb-') ? sid.replace('tb-', '') : `tb-${sid}`);
+      }
+    });
+  }
+
+  return doneIds;
+}
+
 function loadTodayTimeline(authId: string | null, displayName: string, settingsTimetable?: any[]): TimetableBlock[] {
   const todayDay = new Date().getDay();
   const rawTasks = getSystemTimetableTasks(authId, displayName, settingsTimetable);
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateString();
 
   let completionsMap: Record<string, string[]> = {};
   const completionKeys = [
@@ -221,48 +304,12 @@ function loadTodayTimeline(authId: string | null, displayName: string, settingsT
     }
   }
 
-  // Scan all daily completion and execution keys to catch any task marked in Engine or TimetableHub
-  const doneIds = new Set<string>();
+  const doneIds = getDoneIdsForDate(todayStr, authId, displayName);
 
-  const dailyCompKeys = [
-    authId ? `quantum_daily_completions_${authId}_${todayStr}` : null,
-    displayName ? `quantum_daily_completions_${displayName}_${todayStr}` : null,
-    `quantum_daily_completions_default_${todayStr}`,
-    `quantum_daily_completions_${todayStr}`,
-  ].filter(Boolean) as string[];
-
-  dailyCompKeys.forEach(k => {
-    const raw = localStorage.getItem(k);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((c: any) => {
-            if (c.completed !== false && c.task_id) doneIds.add(String(c.task_id));
-          });
-        }
-      } catch {}
-    }
+  const filtered = rawTasks.filter((t: any) => {
+    const d = t.dayOfWeek !== undefined ? t.dayOfWeek : t.day_of_week;
+    return d === undefined || d === null || Number(d) === -1 || Number(d) === todayDay;
   });
-
-  const execKeys = [
-    authId ? `quantum_exec_${authId}_${todayStr}` : null,
-    displayName ? `quantum_exec_${displayName}_${todayStr}` : null,
-    `quantum_exec_default_${todayStr}`,
-    `quantum_exec_${todayStr}`,
-  ].filter(Boolean) as string[];
-
-  execKeys.forEach(k => {
-    const raw = localStorage.getItem(k);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) parsed.forEach(id => doneIds.add(String(id)));
-      } catch {}
-    }
-  });
-
-  const filtered = rawTasks.filter((t: any) => t.dayOfWeek === undefined || t.dayOfWeek === null || t.dayOfWeek === todayDay);
   const tasksToUse = filtered.length > 0 ? filtered : rawTasks;
   tasksToUse.sort((a: any, b: any) => (a.start || '00:00').localeCompare(b.start || '00:00'));
 
@@ -284,10 +331,19 @@ function loadTodayTimeline(authId: string | null, displayName: string, settingsT
     const pillar = (t.pillar || (t.category === 'gym' ? 'Health' : t.category === 'study' ? 'Study' : t.category === 'work' ? 'Finance' : 'Mind')) as Pillar;
     const priority = (t.task_target || t.priority || 'High') as 'High' | 'Medium' | 'Low';
 
+    const startStr = t.start || t.start_time || '09:00';
+    let endStr = t.end || t.end_time;
+    if (!endStr) {
+      const mins = Number(t.duration_minutes || t.duration || 60);
+      const [sH, sM] = startStr.split(':').map(Number);
+      const tot = ((isNaN(sH) ? 9 : sH) * 60 + (isNaN(sM) ? 0 : sM) + mins) % 1440;
+      endStr = `${String(Math.floor(tot / 60)).padStart(2, '0')}:${String(tot % 60).padStart(2, '0')}`;
+    }
+
     return {
       id,
-      start: t.start || t.start_time || '09:00',
-      end: t.end || t.end_time || '10:00',
+      start: startStr,
+      end: endStr,
       title: t.title || t.name || `Task ${idx + 1}`,
       pillar,
       priority,
@@ -478,8 +534,8 @@ function RadialRing({
 
 // ─── MAIN COMMAND DECK COMPONENT ───────────────────────────────────────
 export function CommandDeck({ onNavigate }: CommandDeckProps) {
-  const { state, addXp, updateProfile, refuelStreakShield } = useProgression();
-  const { stats: engagementStats } = useEngagement();
+  const { state, addXp, updateProfile, refuelStreakShield, appendExecutionLog, evaluateDailyStreakQualification, claimTimetableTaskXp } = useProgression();
+  useEngagement();
   const todayStr = useMemo(() => toDateStr(new Date()), []);
   const dailyThoughtsList = useMemo(() => loadSavedThoughts(state.settings?.customThoughts), [state.settings?.customThoughts]);
   const rawTodayThought = useMemo(() => getTodayThought(dailyThoughtsList), [dailyThoughtsList]);
@@ -515,24 +571,20 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   useEffect(() => {
     localStorage.setItem(bioMissionsKey, JSON.stringify(protocols));
-    if (supabase) {
-      const client = supabase;
-      client.auth.getSession().then(async ({ data: { session } }) => {
-        if (session?.user && updateProfile) {
-          try {
-            await updateProfile({
-              settings: {
-                ...state.settings,
-                bioMissions: protocols
-              }
-            });
-          } catch (err) {
-            console.warn('Profile protocol sync warning:', err);
-          }
+  }, [protocols, bioMissionsKey]);
+
+  const persistProtocolsToProfile = async (nextProtocols: BioMission[]) => {
+    localStorage.setItem(bioMissionsKey, JSON.stringify(nextProtocols));
+    try {
+      await updateProfile({
+        settings: {
+          bioMissions: nextProtocols
         }
       });
+    } catch (err) {
+      console.warn('Profile protocol sync warning:', err);
     }
-  }, [protocols, bioMissionsKey]);
+  };
 
   const [protocolModalOpen, setProtocolModalOpen] = useState(false);
   const [editingProtocol, setEditingProtocol] = useState<BioMission | null>(null);
@@ -566,21 +618,24 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     setProtocolModalOpen(true);
   };
 
-  const handleDeleteProtocol = (id: string, e: React.MouseEvent) => {
+  const handleDeleteProtocol = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     audio.playClick();
-    setProtocols(prev => prev.filter(p => p.id !== id));
+    const next = protocols.filter(p => p.id !== id);
+    setProtocols(next);
+    await persistProtocolsToProfile(next);
     toast.success('Protocol removed.');
   };
 
-  const handleSaveProtocol = () => {
+  const handleSaveProtocol = async () => {
     if (!protocolForm.title.trim()) {
       toast.error('Protocol title required.');
       return;
     }
     audio.playSuccess();
+    let next: BioMission[];
     if (editingProtocol) {
-      setProtocols(prev => prev.map(p => p.id === editingProtocol.id ? { ...p, ...protocolForm, title: protocolForm.title.trim() } : p));
+      next = protocols.map(p => p.id === editingProtocol.id ? { ...p, ...protocolForm, title: protocolForm.title.trim() } : p);
       toast.success('Protocol updated.');
     } else {
       const newProtocol: BioMission = {
@@ -591,9 +646,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         difficulty: protocolForm.difficulty,
         completed: false,
       };
-      setProtocols(prev => [newProtocol, ...prev]);
+      next = [newProtocol, ...protocols];
       toast.success('New health protocol created!');
     }
+    setProtocols(next);
+    await persistProtocolsToProfile(next);
     setProtocolModalOpen(false);
   };
 
@@ -603,14 +660,63 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
     if (mission.completed) {
       audio.playClick();
-      setProtocols(prev => prev.map(p => p.id === id ? { ...p, completed: false } : p));
+      const next = protocols.map(p => p.id === id ? { ...p, completed: false } : p);
+      setProtocols(next);
+      await persistProtocolsToProfile(next);
       toast.success('Protocol marked pending.');
       return;
     }
 
     audio.playSuccess();
-    setProtocols(prev => prev.map(p => p.id === id ? { ...p, completed: true, lastCompletedDate: todayStr } : p));
+    const next = protocols.map(p => p.id === id ? { ...p, completed: true, lastCompletedDate: todayStr } : p);
+    setProtocols(next);
+    await persistProtocolsToProfile(next);
+
     const earned = await addXp('Health', `Bio Protocol: ${mission.title}`, mission.xp);
+    const parsedMins = parseInt(mission.time, 10) || 15;
+
+    await appendExecutionLog({
+      id: `bp-log-${Date.now()}`,
+      task_id: mission.id,
+      title: `Bio Protocol: ${mission.title}`,
+      pillar: 'Health',
+      scheduled_start: '00:00',
+      scheduled_end: '00:15',
+      scheduled_duration: parsedMins,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent: parsedMins,
+      status: 'completed',
+      reason: 'Completed Bio-Optimization Protocol',
+      xp_base: mission.xp,
+      xp_max_assigned: mission.xp,
+      xp_earned: earned,
+      date: todayStr
+    });
+
+    try {
+      const ledgerKey = `quantum_health_ledger_${uid}`;
+      const existing = JSON.parse(localStorage.getItem(ledgerKey) || '[]');
+      const nextLedger = [
+        {
+          id: `b-mission-${Date.now()}`,
+          title: mission.title,
+          category: 'workout',
+          value: parsedMins,
+          unit: 'mins',
+          notes: `Completed Bio-Protocol (${mission.difficulty})`,
+          date: todayStr,
+          xpAwarded: earned,
+        },
+        ...(Array.isArray(existing) ? existing : [])
+      ];
+      localStorage.setItem(ledgerKey, JSON.stringify(nextLedger));
+      window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: nextLedger }));
+    } catch {}
+
+    syncHabitFromExternal(uid, /workout|strength|mobility|gym|run|pushup|cardio|movement/i, todayStr, 'Health');
+    await incrementMatchingTargetMilestone('Health', /gym|workout|session|training/i, 1, state.settings, updateProfile, `ms_health_proto_${todayStr}`);
+
     toast.success(`⚡ Protocol Mastered! +${earned} Health XP`);
   };
 
@@ -661,7 +767,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         }
         if (logs) {
           logs.forEach((l: any) => {
-            const d = l.created_at?.split('T')[0];
+            const d = l.created_at ? getLocalDateString(new Date(l.created_at)) : null;
             if (d) {
               if (!map[d]) map[d] = { count: 0, xp: 0 };
               map[d].count += 1;
@@ -678,11 +784,25 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     loadActivityData();
   }, [authUserId]);
 
-  // ── Energy Mode ──────────────────────────────────────────────────────
+  // ── Energy & Relax Mode ──────────────────────────────────────────────
   const [energyMode, setEnergyMode] = useState<EnergyMode>(() => {
     return (localStorage.getItem(`quantum_pulse_energy_${uid}`) as EnergyMode) || 'normal';
   });
+  const [followWeekendTimetable, setFollowWeekendTimetable] = useState<boolean>(() => {
+    if (state.settings?.followWeekendTimetable !== undefined) return state.settings.followWeekendTimetable;
+    const saved = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
+    return saved !== null ? saved === 'true' : true;
+  });
   const [showAllInSurvival, setShowAllInSurvival] = useState(false);
+
+  const isWeekendToday = new Date().getDay() === 0 || new Date().getDay() === 6;
+  const isRelaxMode = energyMode === 'survival' || (isWeekendToday && !followWeekendTimetable);
+
+  useEffect(() => {
+    if (state.settings?.followWeekendTimetable !== undefined) {
+      setFollowWeekendTimetable(state.settings.followWeekendTimetable);
+    }
+  }, [state.settings?.followWeekendTimetable]);
 
   useEffect(() => {
     localStorage.setItem(`quantum_pulse_energy_${uid}`, energyMode);
@@ -697,11 +817,15 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       if (mode === 'normal' || mode === 'survival' || mode === 'peak') {
         setEnergyMode(prev => prev !== mode ? mode : prev);
       }
+      const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
+      if (wkndRaw !== null) setFollowWeekendTimetable(wkndRaw === 'true');
     };
     window.addEventListener('quantum_energy_mode_changed', handleExternalEnergySync);
+    window.addEventListener('quantum_config_updated', handleExternalEnergySync);
     window.addEventListener('storage', handleExternalEnergySync);
     return () => {
       window.removeEventListener('quantum_energy_mode_changed', handleExternalEnergySync);
+      window.removeEventListener('quantum_config_updated', handleExternalEnergySync);
       window.removeEventListener('storage', handleExternalEnergySync);
     };
   }, [uid]);
@@ -798,6 +922,19 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     localStorage.setItem(`quantum_pulse_logs_${uid}`, JSON.stringify(habitLogs));
   }, [habitLogs, uid]);
 
+  useEffect(() => {
+    const handleHabitExternalSync = () => {
+      try {
+        const rawLogs = localStorage.getItem(`quantum_pulse_logs_${uid}`);
+        if (rawLogs) setHabitLogs(JSON.parse(rawLogs));
+        const rawLocks = localStorage.getItem(`quantum_pulse_xplocks_${uid}`);
+        if (rawLocks) setXpLocks(JSON.parse(rawLocks));
+      } catch {}
+    };
+    window.addEventListener('quantum_habits_sync_logs', handleHabitExternalSync);
+    return () => window.removeEventListener('quantum_habits_sync_logs', handleHabitExternalSync);
+  }, [uid]);
+
   // Anti-farming locks map ({ [habitId_dateStr]: true })
   const [xpLocks, setXpLocks] = useState<Record<string, boolean>>(() => {
     const saved = localStorage.getItem(`quantum_pulse_xplocks_${uid}`);
@@ -828,20 +965,136 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     return `${fStr} - ${lStr}`;
   }, [currentWeekDays]);
 
-  // Effective daily goal depending on energy mode
+  // Effective daily goal depending on relax / survival mode
   const getGoalForHabit = (h: QuantumHabit) => {
-    if (energyMode === 'survival') return 1;
+    if (isRelaxMode) return 1;
     return h.habitType === 'counter' ? h.dailyGoal : 1;
   };
 
-  // ── Bio-Telemetry State ──────────────────────────────────────────────
+  // ── Bio-Telemetry State (Zero Dummy Data — Real Carried History & Sync) ─
+  const loadLastKnownWeight = (ownerUid: string): number => {
+    try {
+      const ledgerRaw = localStorage.getItem(`quantum_health_ledger_${ownerUid}`);
+      if (ledgerRaw) {
+        const parsed = JSON.parse(ledgerRaw);
+        if (Array.isArray(parsed)) {
+          const w = parsed.find((e: any) => (e.category === 'mass' || e.category === 'weight') && Number(e.value) > 0);
+          if (w) return Number(w.value);
+        }
+      }
+      const prefix = `quantum_pulse_bio_${ownerUid}_`;
+      const dates: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(prefix)) dates.push(k.slice(prefix.length));
+      }
+      dates.sort((a, b) => b.localeCompare(a));
+      for (const d of dates) {
+        const parsed = JSON.parse(localStorage.getItem(`${prefix}${d}`) || '{}');
+        if (Number(parsed.weightKg) > 0) return Number(parsed.weightKg);
+      }
+    } catch {}
+    return 0;
+  };
+
   const [bio, setBio] = useState<BioMetrics>(() => {
-    const saved = localStorage.getItem(`quantum_pulse_bio_${uid}_${todayStr}`);
+    const saved =
+      localStorage.getItem(`quantum_pulse_bio_${uid}_${todayStr}`) ||
+      localStorage.getItem(`quantum_pulse_bio_default_${todayStr}`);
     if (saved) {
-      try { return JSON.parse(saved); } catch {}
+      try {
+        const parsed = JSON.parse(saved);
+        return {
+          weightKg: Number(parsed.weightKg) || loadLastKnownWeight(uid),
+          waterLiters: Number(parsed.waterLiters) || 0,
+          sleepHours: Number(parsed.sleepHours) || 0,
+          sleepQuality: Number(parsed.sleepQuality) || 0,
+          dailyWin: parsed.dailyWin || '',
+          tomorrowPriority: parsed.tomorrowPriority || ''
+        };
+      } catch {}
     }
-    return { weightKg: 75.0, waterLiters: 2.0, sleepHours: 7.5, dailyWin: '', tomorrowPriority: '' };
+    return { weightKg: loadLastKnownWeight(uid), waterLiters: 0, sleepHours: 0, sleepQuality: 0, dailyWin: '', tomorrowPriority: '' };
   });
+
+  const readPendingSleepConfirm = (ownerUid: string) => {
+    try {
+      const raw =
+        localStorage.getItem(`quantum_pending_sleep_confirm_${ownerUid}`) ||
+        localStorage.getItem('quantum_pending_sleep_confirm_default');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && !parsed.confirmed && parsed.date === todayStr) return parsed;
+    } catch {}
+    return null;
+  };
+  const [pendingSleepConfirm, setPendingSleepConfirm] = useState<any>(() => readPendingSleepConfirm(uid));
+  const [sleepConfirmHours, setSleepConfirmHours] = useState<number>(() => pendingSleepConfirm?.detectedHours || bio.sleepHours || 7.5);
+  const [sleepConfirmQuality, setSleepConfirmQuality] = useState<number>(() => bio.sleepQuality || 4);
+
+  const [weightGoal, setWeightGoal] = useState<number>(() => {
+    const saved =
+      state.settings?.weightGoal ||
+      localStorage.getItem(`quantum_weight_goal_${uid}`) ||
+      localStorage.getItem(`quantum_weight_goal_default`);
+    return saved && Number(saved) > 0 ? Number(saved) : 0;
+  });
+  const [editingWeight, setEditingWeight] = useState(false);
+  const [weightDraft, setWeightDraft] = useState('');
+  const [editingGoal, setEditingGoal] = useState(false);
+  const [goalDraft, setGoalDraft] = useState('');
+
+  const readTodayLedgerWorkoutMins = (ownerUid: string): number => {
+    try {
+      const ledgerRaw = localStorage.getItem(`quantum_health_ledger_${ownerUid}`);
+      if (ledgerRaw) {
+        const parsed = JSON.parse(ledgerRaw);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((e: any) => e.date === todayStr && e.category === 'workout')
+            .reduce((s: number, e: any) => s + (Number(e.value) || 0), 0);
+        }
+      }
+    } catch {}
+    return 0;
+  };
+  const [ledgerWorkoutMins, setLedgerWorkoutMins] = useState<number>(() => readTodayLedgerWorkoutMins(uid));
+
+  useEffect(() => {
+    const handleBioEvent = (e: any) => {
+      if (e?.detail) {
+        setBio(prev => ({
+          ...prev,
+          weightKg: e.detail.weightKg !== undefined ? Number(e.detail.weightKg) : prev.weightKg,
+          waterLiters: e.detail.waterLiters !== undefined ? Number(e.detail.waterLiters) : prev.waterLiters,
+          sleepHours: e.detail.sleepHours !== undefined ? Number(e.detail.sleepHours) : prev.sleepHours,
+          sleepQuality: e.detail.sleepQuality !== undefined ? Number(e.detail.sleepQuality) : prev.sleepQuality,
+        }));
+      } else {
+        const raw = localStorage.getItem(`quantum_pulse_bio_${uid}_${todayStr}`);
+        if (raw) {
+          try { setBio(prev => ({ ...prev, ...JSON.parse(raw) })); } catch {}
+        }
+      }
+      setLedgerWorkoutMins(readTodayLedgerWorkoutMins(uid));
+    };
+    const handleLedgerEvent = () => setLedgerWorkoutMins(readTodayLedgerWorkoutMins(uid));
+    const handleSleepConfirmEvent = (e?: any) => {
+      const payload = e?.detail || readPendingSleepConfirm(uid);
+      if (payload && !payload.confirmed) {
+        setPendingSleepConfirm(payload);
+        setSleepConfirmHours(Number(payload.detectedHours) || 7.5);
+      }
+    };
+    window.addEventListener('quantum_bio_updated', handleBioEvent);
+    window.addEventListener('quantum_health_ledger_updated', handleLedgerEvent);
+    window.addEventListener('quantum_sleep_confirm_needed', handleSleepConfirmEvent);
+    return () => {
+      window.removeEventListener('quantum_bio_updated', handleBioEvent);
+      window.removeEventListener('quantum_health_ledger_updated', handleLedgerEvent);
+      window.removeEventListener('quantum_sleep_confirm_needed', handleSleepConfirmEvent);
+    };
+  }, [uid, todayStr]);
 
   // Pull latest daily biometrics from Supabase if logged in The Lab
   useEffect(() => {
@@ -861,9 +1114,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         if (data && !error) {
           setBio(prev => ({
             ...prev,
-            weightKg: Number(data.weight_kg) || prev.weightKg,
-            waterLiters: Number(data.water_liters) || prev.waterLiters,
-            sleepHours: Number(data.sleep_hours) || prev.sleepHours,
+            weightKg: Number(data.weight_kg) > 0 ? Number(data.weight_kg) : prev.weightKg,
+            waterLiters: Number(data.water_liters) > 0 ? Number(data.water_liters) : prev.waterLiters,
+            sleepHours: Number(data.sleep_hours) > 0 ? Number(data.sleep_hours) : prev.sleepHours,
             dailyWin: data.daily_win || prev.dailyWin,
             tomorrowPriority: data.tomorrow_priority || prev.tomorrowPriority,
           }));
@@ -877,6 +1130,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   useEffect(() => {
     localStorage.setItem(`quantum_pulse_bio_${uid}_${todayStr}`, JSON.stringify(bio));
+    localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(bio));
     const syncBio = async () => {
       const client = supabase;
       if (!client) return;
@@ -908,58 +1162,266 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       const dayGoal = getGoalForHabit(h);
       return count >= dayGoal;
     });
-  }, [healthHabits, habitLogs, energyMode, todayStr]);
+  }, [healthHabits, habitLogs, energyMode, followWeekendTimetable, todayStr]);
+
+  const completedBioProtocolsCount = useMemo(() => protocols.filter(p => p.completed).length, [protocols]);
 
   const todayHealthFocusMins = useMemo(() => {
     const logs = state.settings?.execution_logs || [];
-    return logs
-      .filter((l: any) => l.date === todayStr && l.pillar === 'Health')
-      .reduce((sum: number, l: any) => sum + (Number(l.minutes) || 0), 0);
-  }, [state.settings?.execution_logs, todayStr]);
+    const engineMins = logs
+      .filter((l: any) => l.date === todayStr && l.pillar === 'Health' && !/sleep|circadian|nap/i.test(l.title || ''))
+      .reduce((sum: number, l: any) => sum + (Number(l.duration_spent) || Number(l.minutes) || 0), 0);
+    return Math.max(engineMins, ledgerWorkoutMins);
+  }, [state.settings?.execution_logs, todayStr, ledgerWorkoutMins]);
 
-  // Real Dynamic Health bio readiness score (0-100)
+  const personalizedWaterGoalL = useMemo(() => {
+    return bio.weightKg > 0 ? Math.max(2.5, Number((bio.weightKg * 0.035).toFixed(1))) : 3.0;
+  }, [bio.weightKg]);
+
+  // Genuine Dynamic Health Bio-Readiness Index (0-100, starts at 0 with ZERO fake floor)
   const healthReadinessScore = useMemo(() => {
-    let score = 20; // baseline
+    let score = 0;
 
-    // Hydration score (up to 30 pts)
-    const waterScore = Math.min(30, Math.round((bio.waterLiters / 3.5) * 30));
-    score += waterScore;
-
-    // Sleep score (up to 30 pts)
-    if (bio.sleepHours >= 7.0 && bio.sleepHours <= 9.0) {
-      score += 30;
-    } else if (bio.sleepHours > 0) {
-      score += Math.min(25, Math.round((bio.sleepHours / 7.0) * 25));
+    // Hydration score (up to 30 pts vs personalized target)
+    if (bio.waterLiters > 0) {
+      score += Math.min(30, Math.round((bio.waterLiters / personalizedWaterGoalL) * 30));
     }
 
-    // Health habit completion score (up to 15 pts)
-    if (healthHabits.length > 0) {
-      score += Math.round((completedHealthHabits.length / healthHabits.length) * 15);
-    } else {
-      score += 10;
+    // Sleep score (up to 30 pts for 7-9.5h, modulated by rated 1..5 recovery quality)
+    if (bio.sleepHours > 0) {
+      const baseSleepPts = bio.sleepHours >= 7.0 && bio.sleepHours <= 9.5
+        ? 30
+        : Math.min(26, Math.round((bio.sleepHours / 7.0) * 26));
+      const qualityFactor = bio.sleepQuality && bio.sleepQuality >= 1
+        ? (0.8 + Math.min(5, bio.sleepQuality) * 0.04)
+        : 1.0;
+      score += Math.min(30, Math.round(baseSleepPts * qualityFactor));
     }
 
-    // Active health conditioning / focus minutes (up to 5 pts)
+    // Active workout / conditioning minutes (up to 20 pts for 30+ mins)
     if (todayHealthFocusMins > 0) {
-      score += Math.min(5, Math.round((todayHealthFocusMins / 30) * 5));
+      score += Math.min(20, Math.round((todayHealthFocusMins / 30) * 20));
     }
 
-    return Math.min(100, Math.max(10, score));
-  }, [bio.waterLiters, bio.sleepHours, healthHabits.length, completedHealthHabits.length, todayHealthFocusMins]);
+    // Health habits + Bio-Optimization Protocols completed today (up to 20 pts)
+    const healthTotal = healthHabits.length + protocols.length;
+    const healthDone = completedHealthHabits.length + completedBioProtocolsCount;
+    if (healthTotal > 0) {
+      score += Math.round((healthDone / healthTotal) * 20);
+    }
+
+    return Math.min(100, Math.max(0, score));
+  }, [bio.waterLiters, bio.sleepHours, bio.sleepQuality, personalizedWaterGoalL, todayHealthFocusMins, healthHabits.length, completedHealthHabits.length, protocols.length, completedBioProtocolsCount]);
+
+  const bioGapDiagnostic = useMemo(() => {
+    if (bio.weightKg <= 0) return 'Log current weight to calibrate hydration target & delta.';
+    if (bio.sleepHours <= 0) return 'Log last night sleep or run Sleep Protocol to score recovery.';
+    if (bio.waterLiters < personalizedWaterGoalL) {
+      const rem = (personalizedWaterGoalL - bio.waterLiters).toFixed(1);
+      return `Hydration gap: +${rem}L left for ${personalizedWaterGoalL.toFixed(1)}L daily target.`;
+    }
+    if (todayHealthFocusMins < 20) return 'Add 15–30m conditioning below to reach peak readiness.';
+    return 'All core bio-systems calibrated and firing cleanly today.';
+  }, [bio.weightKg, bio.sleepHours, bio.waterLiters, personalizedWaterGoalL, todayHealthFocusMins]);
+
+  const appendHealthLedgerEntry = (title: string, category: 'mass' | 'hydration' | 'sleep' | 'workout', value: number, unit: string, notes: string, xpAwarded: number) => {
+    try {
+      const ledgerKey = `quantum_health_ledger_${uid}`;
+      const existing = JSON.parse(localStorage.getItem(ledgerKey) || '[]');
+      const next = [
+        {
+          id: `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          category,
+          value,
+          unit,
+          notes,
+          date: todayStr,
+          xpAwarded,
+        },
+        ...(Array.isArray(existing) ? existing : [])
+      ];
+      localStorage.setItem(ledgerKey, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: next }));
+    } catch {}
+  };
 
   const handleUpdateBio = async (field: 'weightKg' | 'waterLiters' | 'sleepHours', delta: number) => {
-    audio.playSuccess();
-    setBio(prev => {
-      let nextVal = prev[field] + delta;
-      if (field === 'weightKg') nextVal = Math.max(30, Number(nextVal.toFixed(1)));
-      if (field === 'waterLiters') nextVal = Math.max(0, Number(nextVal.toFixed(2)));
-      if (field === 'sleepHours') nextVal = Math.max(0, Number(nextVal.toFixed(1)));
-      return { ...prev, [field]: nextVal };
-    });
+    const currentVal = bio[field];
+    let nextVal = currentVal + delta;
+    if (field === 'weightKg') {
+      nextVal = currentVal === 0 && delta > 0 ? 70.0 : Math.max(30, Number(nextVal.toFixed(1)));
+    }
+    if (field === 'waterLiters') nextVal = Math.max(0, Math.min(8, Number(nextVal.toFixed(2))));
+    if (field === 'sleepHours') nextVal = Math.max(0, Math.min(16, Number(nextVal.toFixed(1))));
+
+    const nextBio = { ...bio, [field]: nextVal };
+    setBio(nextBio);
+    window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+
+    if (delta <= 0 && field !== 'weightKg') {
+      audio.playClick();
+      return;
+    }
+
+    // Daily anti-farm XP locks per bio channel
+    let xpToAward = 0;
+    let lockKeyToSet: string | null = null;
+    if (field === 'weightKg') {
+      const lockKey = `bio_weight_${todayStr}`;
+      if (!xpLocks[lockKey]) {
+        xpToAward = 15;
+        lockKeyToSet = lockKey;
+      }
+      appendHealthLedgerEntry('Body Weight Check-In', 'mass', nextVal, 'kg', 'Logged via Live Bio-Telemetry Lab', xpToAward);
+    } else if (field === 'sleepHours') {
+      const lockKey = `bio_sleep_${todayStr}`;
+      if (!xpLocks[lockKey] && nextVal > 0) {
+        xpToAward = 15;
+        lockKeyToSet = lockKey;
+      }
+      appendHealthLedgerEntry('Sleep Recovery Log', 'sleep', nextVal, 'hrs', 'Logged via Live Bio-Telemetry Lab', xpToAward);
+      if (nextVal >= 6.5) {
+        syncHabitFromExternal(uid, /sleep|circadian|rest/i, todayStr);
+      }
+    } else if (field === 'waterLiters') {
+      const tier = Math.floor(nextVal); // award up to 4L (once per full liter crossed)
+      const prevTier = Math.floor(currentVal);
+      if (tier > prevTier && tier <= 4) {
+        const lockKey = `bio_water_${tier}L_${todayStr}`;
+        if (!xpLocks[lockKey]) {
+          xpToAward = 10;
+          lockKeyToSet = lockKey;
+        }
+      }
+      appendHealthLedgerEntry(`Hydration +${delta}L`, 'hydration', delta, 'L', `Daily total: ${nextVal.toFixed(2)}L`, xpToAward);
+      if (nextVal >= personalizedWaterGoalL) {
+        const res = syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayStr, 'Health');
+        if (res.syncedHabitNames.length > 0) {
+          toast.success(`💧 Hydration target hit -> Auto-checked: ${res.syncedHabitNames[0]}`);
+        }
+      }
+    }
 
     const fieldLabel = field === 'weightKg' ? 'Mass' : field === 'waterLiters' ? 'Hydration' : 'Sleep';
-    await addXp('Health', `Bio-telemetry: ${fieldLabel}`, 15);
-    toast.success(`Logged ${fieldLabel}! +15 Health XP`, { duration: 1500 });
+    if (xpToAward > 0 && lockKeyToSet) {
+      audio.playSuccess();
+      setXpLocks(prev => ({ ...prev, [lockKeyToSet!]: true }));
+      const earned = await addXp('Health', `Bio-telemetry: ${fieldLabel}`, xpToAward);
+      toast.success(`Logged ${fieldLabel} (${nextVal}${field === 'weightKg' ? 'kg' : field === 'waterLiters' ? 'L' : 'h'})! +${earned} Health XP`, { duration: 1800 });
+    } else {
+      audio.playClick();
+      toast.success(`Updated ${fieldLabel}: ${nextVal}${field === 'weightKg' ? 'kg' : field === 'waterLiters' ? 'L' : 'h'}`, { duration: 1400 });
+    }
+  };
+
+  const handleConfirmMorningSleep = async () => {
+    const cleanHours = Math.min(14, Math.max(1, Number(sleepConfirmHours.toFixed(1))));
+    const nextBio = { ...bio, sleepHours: cleanHours, sleepQuality: sleepConfirmQuality };
+    setBio(nextBio);
+    setPendingSleepConfirm(null);
+    window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+
+    try {
+      const confirmedPayload = { ...pendingSleepConfirm, confirmed: true, detectedHours: cleanHours, quality: sleepConfirmQuality };
+      localStorage.setItem(`quantum_pending_sleep_confirm_${uid}`, JSON.stringify(confirmedPayload));
+      localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(confirmedPayload));
+    } catch {}
+
+    const lockKey = `bio_sleep_qual_${todayStr}`;
+    let xpAwarded = 0;
+    if (!xpLocks[lockKey]) {
+      setXpLocks(prev => ({ ...prev, [lockKey]: true }));
+      xpAwarded = await addXp('Health', `Morning Wake & Sleep Quality (${sleepConfirmQuality}/5)`, 10);
+    }
+
+    appendHealthLedgerEntry(
+      `Wake Check-In (${sleepConfirmQuality}/5 Quality)`,
+      'sleep',
+      cleanHours,
+      'hrs',
+      `Confirmed wake recovery quality: ${sleepConfirmQuality}/5 stars`,
+      xpAwarded
+    );
+
+    if (cleanHours >= 6.5) {
+      syncHabitFromExternal(uid, /sleep|circadian|rest/i, todayStr);
+    }
+
+    audio.playSuccess();
+    toast.success(`🌙 Recovery Confirmed: ${cleanHours}h (${sleepConfirmQuality}/5)${xpAwarded > 0 ? ` · +${xpAwarded} Health XP` : ''}`);
+  };
+
+  const handleSaveDirectWeight = async () => {
+    const val = parseFloat(weightDraft);
+    if (isNaN(val) || val < 25 || val > 250) {
+      toast.error('Enter valid weight (25–250 kg)');
+      return;
+    }
+    const clean = Number(val.toFixed(1));
+    const nextBio = { ...bio, weightKg: clean };
+    setBio(nextBio);
+    setEditingWeight(false);
+    window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+
+    const lockKey = `bio_weight_${todayStr}`;
+    let xpToAward = 0;
+    if (!xpLocks[lockKey]) {
+      xpToAward = 15;
+      setXpLocks(prev => ({ ...prev, [lockKey]: true }));
+    }
+    appendHealthLedgerEntry('Body Weight Measurement', 'mass', clean, 'kg', 'Direct calibration entry', xpToAward);
+    if (xpToAward > 0) {
+      const earned = await addXp('Health', `Weight check-in: ${clean}kg`, xpToAward);
+      audio.playSuccess();
+      toast.success(`Weight logged (${clean} kg)! +${earned} Health XP`);
+    } else {
+      audio.playClick();
+      toast.success(`Weight updated to ${clean} kg`);
+    }
+  };
+
+  const handleSaveWeightGoal = async () => {
+    const val = parseFloat(goalDraft);
+    if (isNaN(val) || val < 30 || val > 220) {
+      toast.error('Enter valid goal weight (30–220 kg)');
+      return;
+    }
+    const clean = Number(val.toFixed(1));
+    setWeightGoal(clean);
+    setEditingGoal(false);
+    localStorage.setItem(`quantum_weight_goal_${uid}`, String(clean));
+    localStorage.setItem('quantum_weight_goal_default', String(clean));
+    await updateProfile({ settings: { weightGoal: String(clean) } });
+    audio.playSuccess();
+    toast.success(`Target Weight Goal set to ${clean} kg`);
+  };
+
+  const handleQuickWorkout = async (label: string, mins: number, xp: number) => {
+    audio.playSuccess();
+    const earned = await addXp('Health', `Conditioning: ${label} (${mins}m)`, xp);
+    appendHealthLedgerEntry(label, 'workout', mins, 'mins', '1-Tap Conditioning Session', earned);
+    await appendExecutionLog({
+      id: `bio-wo-${Date.now()}`,
+      task_id: `bio-wo-${label.toLowerCase()}`,
+      title: `Conditioning: ${label}`,
+      pillar: 'Health',
+      scheduled_start: '00:00',
+      scheduled_end: '00:30',
+      scheduled_duration: mins,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent: mins,
+      status: 'completed',
+      reason: 'Logged via Bio-Telemetry Conditioning',
+      xp_base: xp,
+      xp_max_assigned: xp,
+      xp_earned: earned,
+      date: todayStr
+    });
+    const res = syncHabitFromExternal(uid, /workout|strength|mobility|gym|run|pushup|cardio|movement/i, todayStr, 'Health');
+    await incrementMatchingTargetMilestone('Health', /gym|workout|session|training/i, 1, state.settings, updateProfile, `ms_health_${todayStr}`);
+    toast.success(`💪 ${label} (${mins}m) logged! +${earned} Health XP${res.syncedHabitNames.length > 0 ? ` · Auto-checked ${res.syncedHabitNames[0]}` : ''}`);
   };
 
   // ── Timetable Timeline State ─────────────────────────────────────────
@@ -1041,14 +1503,53 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
     // Dispatch update so EngineCard & useTimetable refresh instantly
     window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
 
     if (!done) {
       audio.playSuccess();
-      const baseEarned = block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60);
-      const earned = await addXp(block.pillar, `Timeline Block: ${block.title}`, baseEarned);
-      toast.success(`⚡ Block Executed! +${earned} ${block.pillar} XP`);
+      const maxAssignedXp = block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60);
+      const schedMins = calculateScheduledDurationMins(block.start, block.end, 60);
+      const { durationSpentMins, activeSessionKeyToClear } = getWindowOrSessionDurationSpent(
+        rawId,
+        block.title,
+        block.start,
+        block.end,
+        schedMins,
+        [authUserId || '', uid, 'default']
+      );
 
-      // Log execution history into profile settings
+      if (activeSessionKeyToClear) {
+        try {
+          localStorage.removeItem(activeSessionKeyToClear);
+          localStorage.removeItem('quantum_active_session_default');
+        } catch {}
+      }
+
+      const isWknd = new Date().getDay() === 0 || new Date().getDay() === 6;
+      const xpCalc = computeProportionalTaskXp(
+        maxAssignedXp,
+        durationSpentMins,
+        schedMins,
+        isWknd && followWeekendTimetable
+      );
+
+      const claimRes = await claimTimetableTaskXp(
+        rawId,
+        block.pillar,
+        `Timeline Block: ${block.title}`,
+        xpCalc.totalXp,
+        todayStr
+      );
+
+      const earned = claimRes.awarded ? claimRes.xpEarned : 0;
+      if (claimRes.awarded) {
+        const msgParts = [`${durationSpentMins}/${schedMins}m (${xpCalc.pct}%)`, `Base: ${xpCalc.baseEarnedXp}/${maxAssignedXp}`];
+        if (xpCalc.weekendBonus > 0) msgParts.push(`Weekend 2x: +${xpCalc.weekendBonus}`);
+        toast.success(`⚡ Block Executed! +${earned} ${block.pillar} XP (${msgParts.join(' · ')})`);
+      } else {
+        toast.success(`✓ ${block.title} marked complete`);
+      }
+
       const logEntry = {
         id: Math.random().toString(36).substring(2),
         task_id: rawId,
@@ -1056,28 +1557,39 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         pillar: block.pillar,
         scheduled_start: block.start,
         scheduled_end: block.end,
-        scheduled_duration: 60,
+        scheduled_duration: schedMins,
         started_at: new Date().toISOString(),
         ended_at: new Date().toISOString(),
-        duration_spent: 60,
-        status: 'completed',
+        duration_spent: durationSpentMins,
+        status: durationSpentMins < schedMins ? 'left_midway' : 'completed',
         reason: 'Executed via Timeline Deck',
-        xp_base: baseEarned,
-        xp_max_assigned: baseEarned,
+        xp_base: xpCalc.baseEarnedXp,
+        xp_max_assigned: maxAssignedXp,
         xp_earned: earned,
         date: todayStr
       };
 
-      try {
-        const currentLogs = state.settings?.execution_logs || [];
-        await updateProfile({
-          settings: {
-            ...(state.settings || {}),
-            execution_logs: [...currentLogs, logEntry]
-          }
+      await appendExecutionLog(logEntry);
+
+      // Sync Sleep duration & raise wake confirmation if Sleep / Circadian Recovery block
+      if (/sleep|circadian|nap|rest protocol|pre-sleep/i.test(block.title || '') && durationSpentMins >= 30) {
+        const loggedHours = Math.min(12, Math.max(0.5, Number((durationSpentMins / 60).toFixed(1))));
+        setBio(prev => {
+          const nextBio = { ...prev, sleepHours: loggedHours };
+          window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+          return nextBio;
         });
-      } catch (err) {
-        console.warn('Failed to update execution logs from deck:', err);
+        appendHealthLedgerEntry(`${block.title} (${block.start}–${block.end})`, 'sleep', loggedHours, 'hrs', 'Synced from Timeline Deck', earned);
+        const pendingPayload = {
+          date: todayStr,
+          taskTitle: block.title,
+          detectedHours: loggedHours,
+          wakeTimeIso: new Date().toISOString(),
+          confirmed: false,
+        };
+        localStorage.setItem(`quantum_pending_sleep_confirm_${uid}`, JSON.stringify(pendingPayload));
+        localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(pendingPayload));
+        window.dispatchEvent(new CustomEvent('quantum_sleep_confirm_needed', { detail: pendingPayload }));
       }
 
       if (supabase) {
@@ -1123,8 +1635,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         if (t.completedDates?.includes(todayStr)) return true;
         return false;
       }
-      // If no dayOfWeek specified, applies to all days
-      if (t.dayOfWeek === undefined || t.dayOfWeek === null) return true;
+      // If no dayOfWeek specified or -1 (All Days), applies to all days
+      if (t.dayOfWeek === undefined || t.dayOfWeek === null || Number(t.dayOfWeek) === -1) return true;
       return Number(t.dayOfWeek) === todayDay;
     });
   }, [allTodos, todayDay, todayStr]);
@@ -1220,6 +1732,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const handleSync = () => {
       setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable));
       setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
+      const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
+      if (wkndRaw !== null) setFollowWeekendTimetable(wkndRaw === 'true');
       const isClaimed = [
         `quantum_pulse_bonus_${uid}_${todayStr}`,
         authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
@@ -1265,13 +1779,14 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const requiredGoal = dateStr === todayStr ? getGoalForHabit(h) : h.dailyGoal;
 
     let nextCount = 0;
-    if (h.habitType === 'counter' && energyMode !== 'survival') {
+    if (h.habitType === 'counter' && !isRelaxMode) {
       nextCount = currentCount >= requiredGoal ? 0 : currentCount + 1;
     } else {
       nextCount = currentCount >= requiredGoal ? 0 : requiredGoal;
     }
 
     setHabitLogs(prev => ({ ...prev, [key]: nextCount }));
+    window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
 
     // If goal reached today and not yet awarded
     if (nextCount >= requiredGoal) {
@@ -1281,6 +1796,22 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         const awarded = h.xpReward;
         const earned = await addXp(h.pillar, `Habit: ${h.name}`, awarded);
         toast.success(`🔥 Protocol Checked! +${earned} ${h.pillar} XP`);
+      }
+
+      // Cross-sync Health habits back into Bio-Telemetry when checked directly
+      if (dateStr === todayStr && h.pillar === 'Health') {
+        if (/water|hydrat|fluid|drink/i.test(h.name) && bio.waterLiters < personalizedWaterGoalL) {
+          const nextWater = personalizedWaterGoalL;
+          const nextBio = { ...bio, waterLiters: nextWater };
+          setBio(nextBio);
+          window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+          appendHealthLedgerEntry(`Hydration Target (${h.name})`, 'hydration', nextWater, 'L', 'Auto-synced from Habit Matrix', 0);
+        } else if (/sleep|circadian|rest/i.test(h.name) && bio.sleepHours === 0) {
+          const nextBio = { ...bio, sleepHours: 7.5 };
+          setBio(nextBio);
+          window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+          appendHealthLedgerEntry(`Sleep Protocol (${h.name})`, 'sleep', 7.5, 'hrs', 'Auto-synced from Habit Matrix', 0);
+        }
       }
     } else {
       audio.playClick();
@@ -1356,22 +1887,22 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       if (val >= req) completed++;
     });
     return { completed, total, pct: (completed / total) * 100 };
-  }, [habits, habitLogs, todayStr, energyMode]);
+  }, [habits, habitLogs, todayStr, isRelaxMode]);
 
-  // Dynamic task workload scaling in Survival / Rest Mode (contracts to core non-negotiables)
+  // Dynamic task workload scaling in Relax / Survival Mode (contracts to core non-negotiables)
   const effectiveTimeline = useMemo(() => {
-    if (energyMode !== 'survival' || showAllInSurvival) return timeline;
+    if (!isRelaxMode || showAllInSurvival) return timeline;
     const highBlocks = timeline.filter(b => b.priority === 'High');
     return highBlocks.length > 0 ? highBlocks : timeline.slice(0, 2);
-  }, [timeline, energyMode, showAllInSurvival]);
+  }, [timeline, isRelaxMode, showAllInSurvival]);
 
   const deferredTimelineCount = timeline.length - effectiveTimeline.length;
 
   const effectiveTodos = useMemo(() => {
-    if (energyMode !== 'survival' || showAllInSurvival) return todayTodos;
+    if (!isRelaxMode || showAllInSurvival) return todayTodos;
     const highTodos = todayTodos.filter(t => t.task_target === 'High');
     return highTodos.length > 0 ? highTodos : todayTodos.slice(0, 1);
-  }, [todayTodos, energyMode, showAllInSurvival]);
+  }, [todayTodos, isRelaxMode, showAllInSurvival]);
 
   const deferredTodosCount = todayTodos.length - effectiveTodos.length;
 
@@ -1407,22 +1938,86 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     };
   }, [todayHabitsStats, timelineStats, protocolDeckStats]);
 
-  const weeklyStats = useMemo(() => {
-    let targetCheckins = 0;
-    let doneCheckins = 0;
+  // Strict Streak Rule: Today's streak marks ONLY once Daily Bonus qualifies (>= 50% execution, scaled in Relax mode)
+  useEffect(() => {
+    const qualified = todayFocus.totalActions > 0 && todayFocus.pct >= 50;
+    evaluateDailyStreakQualification(qualified, todayStr);
+  }, [todayFocus.pct, todayFocus.totalActions, todayStr, evaluateDailyStreakQualification]);
 
+  // Unified Weekly Target Ring (Habits + Scheduled Timetable Blocks + Protocol Deck Todos, Relax-scaled)
+  const weeklyStats = useMemo(() => {
+    let targetActions = 0;
+    let doneActions = 0;
+    let habitDone = 0;
+    let blockDone = 0;
+    let todoDone = 0;
+
+    // 1. Habits across current week
     habits.forEach(h => {
-      targetCheckins += h.targetDaysPerWeek;
+      const weeklyGoal = Math.min(7, Math.max(1, Number(h.targetDaysPerWeek) || 6));
+      targetActions += weeklyGoal;
       currentWeekDays.forEach(day => {
         const val = habitLogs[`${h.id}_${day.dateStr}`] || 0;
-        const req = h.habitType === 'counter' ? h.dailyGoal : 1;
-        if (val >= req) doneCheckins++;
+        const req = day.dateStr === todayStr ? getGoalForHabit(h) : (h.habitType === 'counter' ? h.dailyGoal : 1);
+        if (val >= req) {
+          doneActions++;
+          habitDone++;
+        }
       });
     });
 
-    const pct = targetCheckins > 0 ? Math.round((doneCheckins / targetCheckins) * 100) : 0;
-    return { done: doneCheckins, target: targetCheckins, pct };
-  }, [habits, habitLogs, currentWeekDays]);
+    // 2. Scheduled Timetable Blocks across Mon..Sun
+    const rawSchedule = getSystemTimetableTasks(authUserId, uid, state.settings?.timetable);
+    currentWeekDays.forEach(day => {
+      const dow = day.date.getDay();
+      const dayMatched = rawSchedule.filter((t: any) => {
+        const d = t.dayOfWeek !== undefined ? t.dayOfWeek : t.day_of_week;
+        return d === undefined || d === null || Number(d) === -1 || Number(d) === dow;
+      });
+      let dayBlocks = dayMatched.length > 0 ? dayMatched : rawSchedule;
+      if (day.dateStr === todayStr && isRelaxMode && !showAllInSurvival) {
+        const highOnly = dayBlocks.filter((t: any) => (t.task_target || t.priority) === 'High');
+        dayBlocks = highOnly.length > 0 ? highOnly : dayBlocks.slice(0, 2);
+      }
+
+      const doneIds = getDoneIdsForDate(day.dateStr, authUserId, uid, timeline, state.settings?.execution_logs);
+      dayBlocks.forEach((b: any, idx: number) => {
+        const rawId = String(b.id !== undefined && b.id !== null ? b.id : idx + 1);
+        targetActions++;
+        if (doneIds.has(rawId) || doneIds.has(`tb-${rawId}`)) {
+          doneActions++;
+          blockDone++;
+        }
+      });
+
+      // 3. Protocol Deck Todos scheduled for that day
+      const todosForDay = allTodos.filter(t => {
+        const rec = t.recurrence || (t.isOneOff ? 'one-off' : 'weekly');
+        if (rec === 'daily' || rec === 'monthly') return true;
+        if (rec === 'one-off') return t.completedDates?.includes(day.dateStr) || !t.completed;
+        return t.dayOfWeek === undefined || t.dayOfWeek === null || Number(t.dayOfWeek) === -1 || Number(t.dayOfWeek) === dow;
+      });
+      let scopedTodos = todosForDay;
+      if (day.dateStr === todayStr && isRelaxMode && !showAllInSurvival) {
+        const highTodos = todosForDay.filter(t => t.task_target === 'High');
+        scopedTodos = highTodos.length > 0 ? highTodos : todosForDay.slice(0, 1);
+      }
+      scopedTodos.forEach(t => {
+        targetActions++;
+        const isDone = t.completedDates?.includes(day.dateStr) || (t.recurrence === 'one-off' && t.completed && day.dateStr === todayStr);
+        if (isDone) {
+          doneActions++;
+          todoDone++;
+        }
+      });
+    });
+
+    const pct = targetActions > 0 ? Math.min(100, Math.round((doneActions / targetActions) * 100)) : 0;
+    return { done: doneActions, target: targetActions, pct, habitDone, blockDone, todoDone };
+  }, [
+    habits, habitLogs, currentWeekDays, todayStr, isRelaxMode, showAllInSurvival,
+    authUserId, uid, state.settings?.timetable, state.settings?.execution_logs, timeline, allTodos
+  ]);
 
   // Daily Bonus Tier (based on real combined focus %)
   const bonusClaimKeys = useMemo(() => [
@@ -1468,6 +2063,10 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     });
 
     await addXp('Mind', `Daily Bonus: ${dailyBonusTier.name}`, dailyBonusTier.bonusXp);
+    await evaluateDailyStreakQualification(true, todayStr);
+    if (getDailyViewedReelIds(uid).length <= 3) {
+      await incrementMatchingTargetMilestone('Mind', /reel|clean/i, 1, state.settings, updateProfile, `ms_mind_reel_${todayStr}`, uid);
+    }
     toast.success(`🎉 Claimed Daily Bonus! +${dailyBonusTier.bonusXp} Mind XP`);
     setDebriefOpen(true);
 
@@ -1484,6 +2083,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       }
     }
     window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
   };
 
   // ── Modals: Add / Edit Habit ─────────────────────────────────────────
@@ -1581,55 +2181,63 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     }
   };
 
-  // ── Row 3: 7-Day Completion Bars & 28-Day Heatmap Data (Real App Telemetry) ─
+  // ── Row 3: 7-Day Completion Bars & 28-Day Heatmap Data (Deduplicated Telemetry) ─
+  const computeDayVelocity = (dStr: string, dayOfWeekNum: number) => {
+    let done = 0;
+    let total = 0;
+
+    // 1. Habits
+    habits.forEach(h => {
+      total++;
+      const val = habitLogs[`${h.id}_${dStr}`] || 0;
+      const req = dStr === todayStr ? getGoalForHabit(h) : (h.habitType === 'counter' ? h.dailyGoal : 1);
+      if (val >= req) done++;
+    });
+
+    // 2. Timetable blocks (deduplicated across timeline, quantum_exec_*, quantum_daily_completions_*, execution_logs)
+    const doneBlockIds = getDoneIdsForDate(dStr, authUserId, uid, timeline, state.settings?.execution_logs);
+    const countedIds = new Set<string>();
+    timeline.forEach(b => {
+      total++;
+      const rawId = b.id.startsWith('tb-') ? b.id.replace('tb-', '') : b.id;
+      countedIds.add(b.id);
+      countedIds.add(rawId);
+      if (doneBlockIds.has(b.id) || doneBlockIds.has(rawId)) done++;
+    });
+
+    // 3. Protocol deck todos
+    const todosForDay = allTodos.filter(t => {
+      const rec = t.recurrence || (t.isOneOff ? 'one-off' : 'weekly');
+      if (rec === 'daily' || rec === 'monthly') return true;
+      if (rec === 'one-off') return t.completedDates?.includes(dStr) || !t.completed;
+      return t.dayOfWeek === undefined || t.dayOfWeek === null || Number(t.dayOfWeek) === -1 || Number(t.dayOfWeek) === dayOfWeekNum;
+    });
+    todosForDay.forEach(t => {
+      total++;
+      if (t.completedDates?.includes(dStr)) done++;
+    });
+
+    // 4. Standalone execution logs not already matching a timeline block (e.g., Sleep Protocol, Bio Conditioning)
+    const extraExecLogs = (state.settings?.execution_logs || []).filter(
+      (l: any) => l.date === dStr && l.status === 'completed' && !countedIds.has(String(l.task_id)) && !countedIds.has(`tb-${l.task_id}`)
+    );
+    if (extraExecLogs.length > 0) {
+      total += extraExecLogs.length;
+      done += extraExecLogs.length;
+    }
+
+    const dbInfo = dbActivityMap[dStr] || { count: 0, xp: 0 };
+    let pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    if (pct === 0 && (dbInfo.count > 0 || dbInfo.xp > 0)) {
+      pct = Math.min(100, Math.max(30, Math.min(100, dbInfo.count * 20, Math.round(dbInfo.xp / 5))));
+    }
+    return { done, total, pct, dbInfo };
+  };
+
   const weeklyCompletionBars = useMemo(() => {
     return currentWeekDays.map(day => {
-      let done = 0;
-      let total = 0;
-
-      // 1. Habits
-      habits.forEach(h => {
-        total++;
-        const val = habitLogs[`${h.id}_${day.dateStr}`] || 0;
-        const req = h.habitType === 'counter' ? h.dailyGoal : 1;
-        if (val >= req) done++;
-      });
-
-      // 2. Timetable blocks
-      timeline.forEach(b => {
-        total++;
-        if (b.completedDates?.includes(day.dateStr)) done++;
-      });
-
-      // 3. Protocol deck todos
       const dayOfWeekNum = new Date(day.dateStr + 'T12:00:00').getDay();
-      const todosForDay = allTodos.filter(t => {
-        const rec = t.recurrence || (t.isOneOff ? 'one-off' : 'weekly');
-        if (rec === 'daily' || rec === 'monthly') return true;
-        if (rec === 'one-off') return t.completedDates?.includes(day.dateStr) || !t.completed;
-        return t.dayOfWeek === undefined || Number(t.dayOfWeek) === dayOfWeekNum;
-      });
-      todosForDay.forEach(t => {
-        total++;
-        if (t.completedDates?.includes(day.dateStr)) done++;
-      });
-
-      // 4. Focus session execution logs from settings
-      const execLogs = (state.settings?.execution_logs || []).filter((l: any) => l.date === day.dateStr && l.status === 'completed');
-      done += execLogs.length;
-
-      // 5. Database activity logs from Supabase
-      const dbInfo = dbActivityMap[day.dateStr] || { count: 0, xp: 0 };
-
-      let pct = 0;
-      if (total > 0) {
-        pct = Math.min(100, Math.round((done / total) * 100));
-      }
-      // If no tasks were scheduled or completed, but user had real DB activity (XP / questions / logins)
-      if (pct === 0 && (dbInfo.count > 0 || dbInfo.xp > 0)) {
-        pct = Math.min(100, Math.max(30, Math.min(100, dbInfo.count * 20, Math.round(dbInfo.xp / 5))));
-      }
-
+      const { done, total, pct, dbInfo } = computeDayVelocity(day.dateStr, dayOfWeekNum);
       return {
         short: day.short,
         dateStr: day.dateStr,
@@ -1641,7 +2249,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         details: `${done}/${total} protocols done${dbInfo.xp > 0 ? ` · +${dbInfo.xp} XP` : ''}`
       };
     });
-  }, [currentWeekDays, habits, habitLogs, timeline, allTodos, state.settings?.execution_logs, dbActivityMap]);
+  }, [currentWeekDays, habits, habitLogs, timeline, allTodos, state.settings?.execution_logs, dbActivityMap, isRelaxMode, todayStr]);
 
   const last28Days = useMemo(() => {
     const list: { dateStr: string; pct: number; details: string }[] = [];
@@ -1649,47 +2257,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     for (let i = 27; i >= 0; i--) {
       const d = addDays(today, -i);
       const dStr = toDateStr(d);
-      const dayOfWeekNum = d.getDay();
-
-      let done = 0;
-      let total = 0;
-
-      habits.forEach(h => {
-        total++;
-        const val = habitLogs[`${h.id}_${dStr}`] || 0;
-        const req = h.habitType === 'counter' ? h.dailyGoal : 1;
-        if (val >= req) done++;
-      });
-
-      timeline.forEach(b => {
-        total++;
-        if (b.completedDates?.includes(dStr)) done++;
-      });
-
-      const todosForDay = allTodos.filter(t => {
-        const rec = t.recurrence || (t.isOneOff ? 'one-off' : 'weekly');
-        if (rec === 'daily' || rec === 'monthly') return true;
-        if (rec === 'one-off') return t.completedDates?.includes(dStr) || !t.completed;
-        return t.dayOfWeek === undefined || Number(t.dayOfWeek) === dayOfWeekNum;
-      });
-      todosForDay.forEach(t => {
-        total++;
-        if (t.completedDates?.includes(dStr)) done++;
-      });
-
-      const execLogs = (state.settings?.execution_logs || []).filter((l: any) => l.date === dStr && l.status === 'completed');
-      done += execLogs.length;
-
-      const dbInfo = dbActivityMap[dStr] || { count: 0, xp: 0 };
-
-      let pct = 0;
-      if (total > 0) {
-        pct = Math.min(100, Math.round((done / total) * 100));
-      }
-      if (pct === 0 && (dbInfo.count > 0 || dbInfo.xp > 0)) {
-        pct = Math.min(100, Math.max(30, Math.min(100, dbInfo.count * 20, Math.round(dbInfo.xp / 5))));
-      }
-
+      const { done, total, pct, dbInfo } = computeDayVelocity(dStr, d.getDay());
       list.push({
         dateStr: dStr,
         pct,
@@ -1697,10 +2265,10 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       });
     }
     return list;
-  }, [habits, habitLogs, timeline, allTodos, state.settings?.execution_logs, dbActivityMap]);
+  }, [habits, habitLogs, timeline, allTodos, state.settings?.execution_logs, dbActivityMap, isRelaxMode, todayStr]);
 
-  // Real actual streak count (truthful, matches Engagement Hub exactly)
-  const actualStreak = engagementStats.currentLoginStreak || state.streakCount || 0;
+  // Authoritative Streak Count (marked ONLY when qualifying >= 50% daily target / Daily Bonus)
+  const actualStreak = state.streakCount || 0;
 
   // Streak shields: stored in profile settings or computed from streak (max 3)
   const streakShields = state.settings?.streakShields !== undefined
@@ -1714,7 +2282,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   }, [habits, pillarFilter]);
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 pb-28 md:pb-8 scrollbar-none">
+    <div className="flex-1 min-h-0 w-full overflow-y-auto mobile-scroll-touch p-4 md:p-8 space-y-6 pb-28 md:pb-8 scrollbar-none">
       {/* ─── TOP COMMAND BAR ─── */}
       <div className="glass-panel p-4 md:p-5 rounded-3xl border border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         {/* Left: Operator Rank, Level & Streak Shields */}
@@ -1738,11 +2306,18 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
               audio.playClick();
               if (onNavigate) onNavigate('engagement');
             }}
-            className="h-10 flex-1 sm:flex-initial sm:min-w-[130px] px-2.5 sm:px-3.5 rounded-xl bg-orange-500/10 border border-orange-500/25 text-orange-400 text-xs font-black cursor-pointer hover:border-orange-500/50 hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-1.5 sm:gap-2 shadow-sm whitespace-nowrap"
-            title="View Streak & Activity in Engagement Hub"
+            className="h-10 flex-1 sm:flex-initial sm:min-w-[150px] px-2.5 sm:px-3.5 rounded-xl bg-orange-500/10 border border-orange-500/25 text-orange-400 text-xs font-black cursor-pointer hover:border-orange-500/50 hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-1.5 sm:gap-2 shadow-sm whitespace-nowrap"
+            title="Streak marks ONLY once 50%+ daily focus (Daily Bonus threshold) is reached"
           >
             <Flame size={14} className="shrink-0" />
             <span className="truncate">{actualStreak}d Streak</span>
+            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md border ${
+              todayFocus.totalActions > 0 && todayFocus.pct >= 50
+                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                : 'bg-white/5 border-white/10 text-textMuted'
+            }`}>
+              {todayFocus.totalActions > 0 && todayFocus.pct >= 50 ? '✓ Today' : `${todayFocus.pct}%/50%`}
+            </span>
           </button>
 
           <button
@@ -1795,9 +2370,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
           <div className="h-10 flex items-center gap-1 bg-black/40 p-1 rounded-xl border border-white/10 flex-1 sm:flex-initial">
             {([
-              { id: 'peak', label: '🔥 Peak (1.2x)', shortLabel: '🔥 Peak', active: 'bg-orange-500/20 text-orange-300 border-orange-500/40' },
+              { id: 'peak', label: '🔥 High Focus', shortLabel: '🔥 Focus', active: 'bg-orange-500/20 text-orange-300 border-orange-500/40' },
               { id: 'normal', label: '⚡ Normal', shortLabel: '⚡ Normal', active: 'bg-blue-500/20 text-blue-300 border-blue-500/40' },
-              { id: 'survival', label: '🛡️ Busy / Survival', shortLabel: '🛡️ Busy', active: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+              { id: 'survival', label: '🛡️ Relax / Survival', shortLabel: '🛡️ Relax', active: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
             ] as const).map(m => (
               <button
                 key={m.id}
@@ -1832,7 +2407,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         }}
         className="glass-panel p-4 md:p-5 rounded-3xl border border-white/10 hover:border-primary/40 bg-gradient-to-r from-primary/10 via-purple-500/5 to-transparent transition-all duration-300 cursor-pointer group shadow-lg relative overflow-hidden"
       >
-        <div className="absolute top-0 right-0 w-48 h-48 bg-primary/10 rounded-full blur-3xl pointer-events-none -mr-10 -mt-10" />
+        <div className="hidden md:block absolute top-0 right-0 w-48 h-48 bg-primary/10 rounded-full blur-3xl pointer-events-none -mr-10 -mt-10" />
         
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative z-10">
           <div className="flex items-start sm:items-center gap-3.5">
@@ -1916,7 +2491,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
               pct={weeklyStats.pct}
               color="#3b82f6"
               label="Weekly Target"
-              sublabel={`${weeklyStats.done} / ${weeklyStats.target} Check-ins (${weeklyStats.pct}%)`}
+              sublabel={`${weeklyStats.done} / ${weeklyStats.target} Actions · H:${weeklyStats.habitDone} B:${weeklyStats.blockDone} (${weeklyStats.pct}%)`}
               onClick={() => {
                 audio.playClick();
                 if (onNavigate) onNavigate('engagement');
@@ -1927,7 +2502,14 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           {/* Ring 3: Daily Bonus Tier */}
           <div className="flex flex-col justify-center p-3.5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-black uppercase tracking-wider text-textMuted">Daily Bonus</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-textMuted">Daily Bonus & Streak Gate</span>
+                {isRelaxMode && (
+                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Relax Scaled
+                  </span>
+                )}
+              </div>
               <span
                 className="text-[10px] font-black uppercase px-2 py-0.5 rounded-lg border"
                 style={{ color: dailyBonusTier.color, borderColor: `${dailyBonusTier.color}40`, backgroundColor: `${dailyBonusTier.color}15` }}
@@ -1937,7 +2519,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             </div>
 
             <div className="text-xs font-bold text-textMain">
-              {dailyBonusTier.eligible ? `+${dailyBonusTier.bonusXp} XP Available` : 'Need 50%+ for Bonus'}
+              {dailyBonusTier.eligible
+                ? `+${dailyBonusTier.bonusXp} XP Available · Today's Streak Locked`
+                : 'Complete 50%+ for Daily Bonus & Streak'}
             </div>
 
             <button
@@ -2039,24 +2623,26 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           </div>
         </div>
 
-        {/* Survival Mode Active Alert Banner */}
-        {energyMode === 'survival' && (
+        {/* Relax / Survival Mode Active Alert Banner */}
+        {isRelaxMode && (
           <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 text-emerald-300">
               <ShieldAlert size={16} className="text-emerald-400 shrink-0" />
               <span>
-                <strong>Survival Floor Active:</strong> All daily targets scaled to 2-minute micro commitments. Complete the micro version to protect your streak and 1% momentum.
+                <strong>Relax / Survival Floor Active:</strong> Daily workload & counter goals are scaled down to core minimums. Complete 50%+ of scaled tasks to lock Daily Bonus & Today's Streak.
               </span>
             </div>
-            <button
-              onClick={() => {
-                audio.playClick();
-                setEnergyMode('normal');
-              }}
-              className="text-[10px] font-black uppercase text-emerald-400 hover:underline shrink-0 text-left"
-            >
-              Exit Survival Mode →
-            </button>
+            {energyMode === 'survival' && (
+              <button
+                onClick={() => {
+                  audio.playClick();
+                  setEnergyMode('normal');
+                }}
+                className="text-[10px] font-black uppercase text-emerald-400 hover:underline shrink-0 text-left"
+              >
+                Exit Relax Mode →
+              </button>
+            )}
           </div>
         )}
 
@@ -2085,8 +2671,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
               {displayedHabits.map(h => {
                 const conf = PILLAR_CONFIG[h.pillar];
                 const Icon = conf.icon;
-                const displayName = energyMode === 'survival' ? h.survivalName : h.name;
-                const reqGoal = energyMode === 'survival' ? 1 : (h.habitType === 'counter' ? h.dailyGoal : 1);
+                const displayName = isRelaxMode ? h.survivalName : h.name;
+                const reqGoal = isRelaxMode ? 1 : (h.habitType === 'counter' ? h.dailyGoal : 1);
 
                 // Weekly done count
                 let weeklyDone = 0;
@@ -2111,7 +2697,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-bold text-textMain truncate">{displayName}</span>
-                            {energyMode === 'survival' && (
+                            {isRelaxMode && (
                               <span className="text-[9px] font-bold px-1.5 py-0.2 rounded border bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shrink-0">
                                 2m Floor
                               </span>
@@ -2124,7 +2710,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                             </span>
                           </div>
                           <div className="flex items-center gap-2 text-[10px] text-textMuted mt-0.5 flex-wrap">
-                            <span>{h.habitType === 'counter' && energyMode !== 'survival' ? `${h.dailyGoal} ${h.unit}/day` : 'Daily Check'}</span>
+                            <span>{h.habitType === 'counter' && !isRelaxMode ? `${h.dailyGoal} ${h.unit}/day` : 'Daily Check'}</span>
                             {h.anchorBlockTitle && (
                               <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-primary/10 border border-primary/20 text-primary flex items-center gap-1 shrink-0" title={`Anchored to: ${h.anchorBlockTitle}`}>
                                 <Anchor size={9} />
@@ -2271,12 +2857,12 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             </div>
           </div>
 
-          {energyMode === 'survival' && deferredTimelineCount > 0 && (
+          {isRelaxMode && deferredTimelineCount > 0 && (
             <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-emerald-300">
                 <ShieldAlert size={14} className="text-emerald-400 shrink-0" />
                 <span>
-                  <strong>Survival Workload Active:</strong> Focused on {effectiveTimeline.length} Core Priority Blocks ({deferredTimelineCount} non-essential blocks deferred for rest).
+                  <strong>Relax Workload Active:</strong> Focused on {effectiveTimeline.length} Core Priority Blocks ({deferredTimelineCount} non-essential blocks scaled back).
                 </span>
               </div>
               <button
@@ -2365,7 +2951,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                               <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
                             )}
                             <span className="truncate max-w-[140px]">
-                              {energyMode === 'survival' ? h.survivalName : h.name}
+                              {isRelaxMode ? h.survivalName : h.name}
                             </span>
                             <span className="opacity-60 font-mono">+{h.xpReward} XP</span>
                           </button>
@@ -2416,7 +3002,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             </div>
           </div>
 
-          {energyMode === 'survival' && deferredTodosCount > 0 && (
+          {isRelaxMode && deferredTodosCount > 0 && (
             <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 font-bold flex items-center justify-between">
               <span className="text-[10px] flex items-center gap-1.5">
                 <ShieldAlert size={12} className="text-emerald-400" />
@@ -2676,11 +3262,72 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
               </div>
             </div>
 
+            {/* Overnight Sleep & Morning Wake Recovery Prompt */}
+            {pendingSleepConfirm && !pendingSleepConfirm.confirmed && (
+              <div className="p-3 rounded-2xl bg-purple-500/10 border border-purple-500/30 space-y-2.5 animate-fade-in">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-purple-300">
+                    <Moon size={14} className="text-purple-400 shrink-0" />
+                    <span>Morning Sleep Wake Check-In</span>
+                  </div>
+                  <span className="text-[9px] font-mono text-purple-300/80">
+                    {pendingSleepConfirm.taskTitle || 'Sleep Protocol'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    <span className="text-textMuted font-bold">Actual Sleep:</span>
+                    <button
+                      type="button"
+                      onClick={() => setSleepConfirmHours(h => Math.max(1, Number((h - 0.5).toFixed(1))))}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white font-black"
+                    >
+                      -0.5h
+                    </button>
+                    <span className="font-mono font-black text-white px-1">{sleepConfirmHours.toFixed(1)}h</span>
+                    <button
+                      type="button"
+                      onClick={() => setSleepConfirmHours(h => Math.min(14, Number((h + 0.5).toFixed(1))))}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white font-black"
+                    >
+                      +0.5h
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <span className="text-textMuted font-bold mr-1">Quality:</span>
+                    {[1, 2, 3, 4, 5].map(q => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => setSleepConfirmQuality(q)}
+                        className={`w-5 h-5 rounded-md font-black transition-all ${
+                          sleepConfirmQuality === q
+                            ? 'bg-purple-500 text-white shadow-sm'
+                            : 'bg-white/5 text-textMuted hover:text-white'
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConfirmMorningSleep}
+                  className="w-full py-1.5 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/40 text-purple-200 text-[10px] font-black uppercase tracking-wider transition-all"
+                >
+                  Confirm Wake Time & Recovery (+10 XP)
+                </button>
+              </div>
+            )}
+
             {/* Bio-Readiness Progress Bar */}
             <div className="p-2.5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-1.5">
               <div className="flex justify-between items-center text-[10px] font-bold">
                 <span className="text-textMuted uppercase tracking-wider">Bio-Readiness Index</span>
-                <span className="text-emerald-400 font-black">{healthReadinessScore}/100 Optimal</span>
+                <span className="text-emerald-400 font-black">
+                  {healthReadinessScore}/100 {healthReadinessScore >= 80 ? 'Optimal' : healthReadinessScore >= 50 ? 'Calibrated' : 'Low'}
+                </span>
               </div>
               <div className="w-full bg-white/5 h-2 rounded-full overflow-hidden border border-white/5">
                 <div
@@ -2688,22 +3335,82 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                   style={{ width: `${healthReadinessScore}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[9px] text-textMuted pt-0.5">
-                <span>💧 {bio.waterLiters.toFixed(1)}L water</span>
-                <span>🌙 {bio.sleepHours.toFixed(1)}h sleep</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[9px] text-textMuted pt-0.5">
+                <span>💧 {bio.waterLiters.toFixed(1)}/{personalizedWaterGoalL.toFixed(1)}L</span>
+                <span>🌙 {bio.sleepHours > 0 ? `${bio.sleepHours.toFixed(1)}h sleep` : 'Sleep unlogged'}</span>
                 <span>❤️ {completedHealthHabits.length}/{healthHabits.length} habits</span>
-                {todayHealthFocusMins > 0 && <span>⚡ {todayHealthFocusMins}m focus</span>}
+                <span>🏃 {todayHealthFocusMins}m cond.</span>
               </div>
+            </div>
+
+            {/* Actionable Telemetry Coaching Banner */}
+            <div className="px-3 py-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-[10px] font-semibold text-emerald-200/90 flex items-center gap-2">
+              <Sparkles size={12} className="text-emerald-400 shrink-0" />
+              <span className="truncate">{bioGapDiagnostic}</span>
             </div>
 
             {/* Mass, Hydration, Sleep Controls */}
             <div className="grid grid-cols-3 gap-2.5">
               {/* Body Mass */}
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1">
-                <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-textMuted">
-                  <Scale size={11} className="text-blue-400" /> Mass
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase text-textMuted">
+                  <span className="flex items-center gap-1"><Scale size={11} className="text-blue-400" /> Mass</span>
+                  {editingGoal ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={goalDraft}
+                        onChange={e => setGoalDraft(e.target.value)}
+                        className="w-12 bg-black/60 border border-primary/50 rounded px-1 text-[9px] text-white outline-none"
+                        placeholder="kg"
+                      />
+                      <button onClick={handleSaveWeightGoal} className="text-emerald-400 text-[9px] font-black">✓</button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => { setGoalDraft(weightGoal > 0 ? String(weightGoal) : ''); setEditingGoal(true); }}
+                      className="text-[9px] text-primary hover:underline font-bold"
+                      title="Set Target Weight Goal"
+                    >
+                      {weightGoal > 0 ? `Goal ${weightGoal}kg` : '+Goal'}
+                    </button>
+                  )}
                 </div>
-                <div className="text-base font-black text-white">{bio.weightKg.toFixed(1)} kg</div>
+
+                {editingWeight ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={weightDraft}
+                      onChange={e => setWeightDraft(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleSaveDirectWeight(); }}
+                      className="w-16 bg-black/60 border border-primary/50 rounded px-1.5 py-0.5 text-xs font-black text-white outline-none"
+                      autoFocus
+                    />
+                    <button onClick={handleSaveDirectWeight} className="text-[10px] px-1.5 py-0.5 rounded bg-primary text-white font-black">Save</button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => { setWeightDraft(bio.weightKg > 0 ? String(bio.weightKg) : '70'); setEditingWeight(true); }}
+                    className="text-left group/w"
+                    title="Click to enter exact weight"
+                  >
+                    <div className="text-base font-black text-white group-hover/w:text-primary transition-colors flex items-center gap-1">
+                      <span>{bio.weightKg > 0 ? `${bio.weightKg.toFixed(1)} kg` : 'Unlogged'}</span>
+                      <Pencil size={10} className="opacity-40 group-hover/w:opacity-100" />
+                    </div>
+                    {weightGoal > 0 && bio.weightKg > 0 && (
+                      <div className={`text-[9px] font-bold ${Math.abs(bio.weightKg - weightGoal) <= 0.5 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                        {Math.abs(bio.weightKg - weightGoal) <= 0.5
+                          ? '✓ On Target'
+                          : `${(bio.weightKg - weightGoal) > 0 ? '+' : ''}${(bio.weightKg - weightGoal).toFixed(1)}kg to goal`}
+                      </div>
+                    )}
+                  </button>
+                )}
+
                 <div className="flex gap-1 pt-1">
                   <button
                     onClick={() => handleUpdateBio('weightKg', -0.2)}
@@ -2722,10 +3429,19 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
               {/* Hydration */}
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1">
-                <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-textMuted">
-                  <Droplets size={11} className="text-cyan-400" /> Water
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase text-textMuted">
+                  <span className="flex items-center gap-1"><Droplets size={11} className="text-cyan-400" /> Water</span>
+                  {bio.waterLiters > 0 && (
+                    <button
+                      onClick={() => handleUpdateBio('waterLiters', -0.25)}
+                      className="text-[9px] text-textMuted hover:text-white"
+                      title="Undo 0.25L"
+                    >
+                      -0.25
+                    </button>
+                  )}
                 </div>
-                <div className="text-base font-black text-white">{bio.waterLiters.toFixed(1)} / 3.5L</div>
+                <div className="text-base font-black text-white">{bio.waterLiters.toFixed(1)} / {personalizedWaterGoalL.toFixed(1)}L</div>
                 <div className="flex gap-1 pt-1">
                   <button
                     onClick={() => handleUpdateBio('waterLiters', 0.25)}
@@ -2750,10 +3466,32 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
               {/* Sleep Hours */}
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1">
-                <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-textMuted">
-                  <Moon size={11} className="text-purple-400" /> Sleep
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase text-textMuted">
+                  <span className="flex items-center gap-1"><Moon size={11} className="text-purple-400" /> Sleep</span>
+                  <div className="flex items-center gap-0.5">
+                    {[1, 2, 3, 4, 5].map(q => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => {
+                          audio.playClick();
+                          setBio(prev => {
+                            const nextBio = { ...prev, sleepQuality: q };
+                            window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+                            return nextBio;
+                          });
+                        }}
+                        className={`text-[9px] leading-none ${(bio.sleepQuality || 0) >= q ? 'text-purple-300' : 'text-white/20 hover:text-white/50'}`}
+                        title={`Rate Sleep Quality ${q}/5`}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="text-base font-black text-white">{bio.sleepHours.toFixed(1)} hrs</div>
+                <div className="text-base font-black text-white">
+                  {bio.sleepHours > 0 ? `${bio.sleepHours.toFixed(1)} hrs` : 'Unlogged'}
+                </div>
                 <div className="flex gap-1 pt-1">
                   <button
                     onClick={() => handleUpdateBio('sleepHours', -0.5)}
@@ -2768,6 +3506,34 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                     +0.5
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* 1-Tap Conditioning Quick-Loggers */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-white/[0.02] border border-white/5">
+              <span className="text-[10px] font-black uppercase tracking-wider text-textMuted flex items-center gap-1.5">
+                <Dumbbell size={12} className="text-emerald-400" />
+                <span>Quick Conditioning ({todayHealthFocusMins}m)</span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => handleQuickWorkout('Mobility & Stretch', 15, 20)}
+                  className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-[10px] font-black text-emerald-300 transition-colors"
+                >
+                  +15m Mobility
+                </button>
+                <button
+                  onClick={() => handleQuickWorkout('Zone-2 Cardio Run', 30, 35)}
+                  className="px-2 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[10px] font-black text-cyan-300 transition-colors"
+                >
+                  +30m Cardio
+                </button>
+                <button
+                  onClick={() => handleQuickWorkout('Strength Hypertrophy', 45, 50)}
+                  className="px-2 py-1 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-[10px] font-black text-purple-300 transition-colors"
+                >
+                  +45m Strength
+                </button>
               </div>
             </div>
 

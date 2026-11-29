@@ -1,3 +1,5 @@
+import { getLocalDateString } from './utils';
+
 export type VideoCategory = 'Discipline' | 'Mindset' | 'Focus' | 'Stoic' | 'Execution';
 export type VideoPlatform = 'youtube' | 'instagram' | 'facebook';
 
@@ -135,10 +137,10 @@ export function calculateReelSpillover(viewedCount: number): ReelSpilloverPenalt
 }
 
 /**
- * Returns today's ISO date string YYYY-MM-DD
+ * Returns today's local date string YYYY-MM-DD
  */
 export function getTodayDateString(): string {
-  return new Date().toISOString().split('T')[0];
+  return getLocalDateString();
 }
 
 /**

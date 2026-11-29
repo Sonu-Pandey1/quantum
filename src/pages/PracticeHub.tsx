@@ -8,6 +8,7 @@ import {
 import { supabase } from '../lib/supabaseClient';
 import { audio } from '../lib/audio';
 import { useProgression } from '../hooks/useProgression';
+import { getLocalDateString } from '../lib/utils';
 import { QUESTIONS } from '../lib/questions';
 import type { Question } from '../lib/questions';
 import { formatDistanceToNow, parseISO, isAfter, addDays } from 'date-fns';
@@ -15,6 +16,7 @@ import { ListSkeleton } from '../components/Skeleton';
 import { gradeAnswerWithAI, isApiKeyConfigured, generateAIQuestion, getDetailedSolutionWithAI } from '../lib/aiService';
 import type { AIGradeResult } from '../lib/aiService';
 import { cn } from '../lib/utils';
+import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 
 const LOCK_DAYS = 7; // 1 week lock after solve
 
@@ -138,7 +140,7 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
       setDynamicQuestions(valid);
       localStorage.setItem(`quantum_dynamic_quests_${userId}`, JSON.stringify(valid));
 
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalDateString();
       const solvesKey = `quantum_ai_solves_today_${userId}_${todayStr}`;
       const savedSolves = localStorage.getItem(solvesKey);
       if (savedSolves) {
@@ -505,9 +507,14 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
 
     const awarded = await addXp('Study', label, xpGained);
 
+    // Cross-sync solved Arena challenge -> Study Habits + TargetsHub Milestone
+    const ownerUid = state.displayName || 'operator';
+    syncHabitFromExternal(ownerUid, /study|coding|code|logic|algorithm|abap|system design|deep work|practice/i, getLocalDateString(), 'Study');
+    await incrementMatchingTargetMilestone('Study', /coding|logic|algorithm|problem|challenge/i, 1, state.settings, updateProfile);
+
     // Increment Daily AI Quest solves count and evaluate Syndicate Synergy Bonus
     if (userId && userId !== 'default') {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalDateString();
       const solvesKey = `quantum_ai_solves_today_${userId}_${todayStr}`;
       const nextSolvesCount = aiSolvesCountToday + 1;
       setAiSolvesCountToday(nextSolvesCount);

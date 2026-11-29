@@ -4,7 +4,7 @@ import { CheckCircle2, Circle, Clock, Sparkles, ExternalLink, ListTodo, Flame, C
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
 import { useProgression } from '../hooks/useProgression';
-import { cn } from '../lib/utils';
+import { cn, getLocalDateString } from '../lib/utils';
 
 interface TodoItem {
   id: number;
@@ -118,7 +118,7 @@ export function TodoChecklistCard({ onNavigate }: { onNavigate?: (view: string) 
     } else {
       targetDate.setDate(today.getDate() - (diff + 7));
     }
-    return targetDate.toISOString().split('T')[0];
+    return getLocalDateString(targetDate);
   };
 
   // Helper to resolve recurrence in a backward-compatible way
@@ -134,11 +134,11 @@ export function TodoChecklistCard({ onNavigate }: { onNavigate?: (view: string) 
       return !!todo.completed;
     }
     if (rec === 'daily') {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalDateString();
       return !!todo.completedDates?.includes(todayStr);
     }
     if (rec === 'monthly') {
-      const thisMonthStr = new Date().toISOString().substring(0, 7); // YYYY-MM
+      const thisMonthStr = getLocalDateString().substring(0, 7); // YYYY-MM
       return !!todo.completedDates?.some(d => d.startsWith(thisMonthStr));
     }
     // 'weekly' (default)
@@ -175,8 +175,8 @@ export function TodoChecklistCard({ onNavigate }: { onNavigate?: (view: string) 
     const currentlyDone = isCompleted(todo);
     const updatedTodos = [...todos];
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    const thisMonthStr = new Date().toISOString().substring(0, 7); // YYYY-MM
+    const todayStr = getLocalDateString();
+    const thisMonthStr = todayStr.substring(0, 7); // YYYY-MM
     const todayDay = new Date().getDay();
     const isWeekend = todayDay === 0 || todayDay === 6;
     const rec = getRecurrence(todo);

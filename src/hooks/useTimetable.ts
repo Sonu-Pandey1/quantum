@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { format } from 'date-fns';
+import { calculateScheduledDurationMins, computeProportionalTaskXp, getWindowOrSessionDurationSpent } from '../lib/utils';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -136,7 +137,11 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
         pillar: t.pillar || 'Mind',
         category: (t.category as TaskCategory) || 'other',
         duration_minutes: Number(t.duration_minutes) || 45,
-        day_of_week: (t.dayOfWeek !== undefined ? t.dayOfWeek : (t.day_of_week !== undefined ? t.day_of_week : todayDow)) as DayOfWeek,
+        day_of_week: (
+          (t.dayOfWeek !== undefined && t.dayOfWeek !== -1 ? t.dayOfWeek : undefined) ??
+          (t.day_of_week !== undefined && t.day_of_week !== -1 ? t.day_of_week : undefined) ??
+          todayDow
+        ) as DayOfWeek,
         is_weekend: t.is_weekend ?? false,
         order_index: idx,
         task_target: t.task_target || 'Medium',
@@ -191,7 +196,11 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
                 pillar: t.pillar || 'Mind',
                 category: (t.category as TaskCategory) || 'other',
                 duration_minutes: Number(t.duration_minutes) || 45,
-                day_of_week: (t.dayOfWeek !== undefined ? t.dayOfWeek : (t.day_of_week !== undefined ? t.day_of_week : todayDow)) as DayOfWeek,
+                day_of_week: (
+          (t.dayOfWeek !== undefined && t.dayOfWeek !== -1 ? t.dayOfWeek : undefined) ??
+          (t.day_of_week !== undefined && t.day_of_week !== -1 ? t.day_of_week : undefined) ??
+          todayDow
+        ) as DayOfWeek,
                 is_weekend: t.is_weekend ?? false,
                 order_index: idx,
                 task_target: t.task_target || 'Medium',
@@ -356,7 +365,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
   }, [loadTasks, loadTodayCompletions, loadBadges]);
 
   // ── Today's tasks ──────────────────────────────────────────────────────────
-  const todayTasks = tasks.filter(t => t.day_of_week === todayDow);
+  const todayTasks = tasks.filter(t => t.day_of_week === todayDow || (t.day_of_week as any) === -1 || t.day_of_week === undefined || t.day_of_week === null);
 
   // ── Toggle task completion ─────────────────────────────────────────────────
   const toggleCompletion = useCallback(async (
@@ -441,35 +450,67 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       timelineMap[`tb-${stringTaskId}`] = updatedDates;
       localStorage.setItem(timelineKey, JSON.stringify(timelineMap));
       localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
+      window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+      window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
     } catch (e) {
       console.warn("Failed to write completions to localStorage:", e);
     }
 
-    // 3. Award XP if completing
+    // 3. Award XP proportionally based on active session / window elapsed minutes
+    let awardedTotalXp = 0;
+    const task = tasks.find(t => String(t.id) === stringTaskId);
+    const getBaseXp = (target?: string) => {
+      if (target === 'High') return 100;
+      if (target === 'Low') return 40;
+      return 60;
+    };
+    const maxAssignedXp = getBaseXp(task?.task_target);
+    const startStr = task?.start_time || '09:00';
+    const fallbackMins = task?.duration_minutes || 45;
+    const endStr = calculateEndTime(startStr, fallbackMins);
+    const schedMins = calculateScheduledDurationMins(startStr, endStr, fallbackMins);
+    const { durationSpentMins, activeSessionKeyToClear } = getWindowOrSessionDurationSpent(
+      stringTaskId,
+      task?.name,
+      startStr,
+      endStr,
+      schedMins,
+      [userId || '', 'default']
+    );
+    if (!currentlyCompleted && activeSessionKeyToClear) {
+      try {
+        localStorage.removeItem(activeSessionKeyToClear);
+        localStorage.removeItem('quantum_active_session_default');
+      } catch {}
+    }
+
+    const followWeekendRaw =
+      localStorage.getItem(`quantum_weekend_follow_${userId || 'default'}`) ??
+      localStorage.getItem('quantum_weekend_follow_default');
+    const followWknd = followWeekendRaw !== null ? followWeekendRaw === 'true' : true;
+    const xpCalc = computeProportionalTaskXp(
+      maxAssignedXp,
+      durationSpentMins,
+      schedMins,
+      isWeekend && followWknd
+    );
+
     if (!currentlyCompleted && claimXpFn) {
       try {
-        const task = tasks.find(t => String(t.id) === stringTaskId);
-        const getBaseXp = (target?: string) => {
-          if (target === 'High') return 100;
-          if (target === 'Low') return 40;
-          return 60;
-        };
-        const base = getBaseXp(task?.task_target);
         const result = await claimXpFn(
           stringTaskId,
           task?.pillar || 'Mind',
           `Routine Task: ${task?.name || 'Protocol'}`,
-          base
+          xpCalc.totalXp
         );
 
         if (result?.awarded) {
-          const xpEarned = result.xpEarned;
-          const breakdown = result.breakdown;
-          const parts = [`Base: ${base} XP`];
-          if (breakdown?.streakBonus > 0) parts.push(`Streak: +${breakdown.streakBonus} XP`);
+          awardedTotalXp = result.xpEarned;
+          const parts = [`${durationSpentMins}/${schedMins}m (${xpCalc.pct}%)`, `Base: ${xpCalc.baseEarnedXp}/${maxAssignedXp} XP`];
+          if (xpCalc.weekendBonus > 0) parts.push(`Weekend 2x: +${xpCalc.weekendBonus} XP`);
 
           import('react-hot-toast').then(({ default: toast }) => {
-            toast.success(`🎉 Routine Mastered! +${xpEarned} XP Total (${parts.join(' | ')})`);
+            toast.success(`🎉 Routine Mastered! +${awardedTotalXp} XP Total (${parts.join(' | ')})`);
           });
         }
       } catch (xpErr) {
@@ -477,16 +518,51 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
     }
 
-    // 4. Safely sync to Supabase in background without throwing errors
-    try {
-      let activeUid: string | null = isValidUuid(userId) ? userId : null;
-      if (!activeUid && supabase) {
+    // 4. Persist execution log for BOTH Guest/Offline and Supabase profiles
+    let activeUid: string | null = isValidUuid(userId) ? userId : null;
+    if (!activeUid && supabase) {
+      try {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user?.id && isValidUuid(session.user.id)) {
           activeUid = session.user.id;
         }
-      }
+      } catch {}
+    }
 
+    let executionLogEntry: any = null;
+    if (newCompleted) {
+      executionLogEntry = {
+        id: Math.random().toString(36).substring(2),
+        task_id: stringTaskId,
+        title: task?.name || 'Protocol Task',
+        pillar: task?.pillar || 'Mind',
+        scheduled_start: startStr,
+        scheduled_end: endStr,
+        scheduled_duration: schedMins,
+        started_at: new Date().toISOString(),
+        ended_at: new Date().toISOString(),
+        duration_spent: durationSpentMins,
+        status: durationSpentMins < schedMins ? 'left_midway' : 'completed',
+        reason: 'Completed via Timetable Hub',
+        xp_base: xpCalc.baseEarnedXp,
+        xp_max_assigned: maxAssignedXp,
+        xp_earned: awardedTotalXp,
+        date: today
+      };
+
+      try {
+        const localSettingsKey = `quantum_profile_settings_${activeUid || userId || 'default'}`;
+        const existingRaw = localStorage.getItem(localSettingsKey) || localStorage.getItem('quantum_profile_settings_default');
+        let parsedSettings = existingRaw ? JSON.parse(existingRaw) : {};
+        const localLogs = Array.isArray(parsedSettings.execution_logs) ? parsedSettings.execution_logs : [];
+        parsedSettings.execution_logs = [...localLogs, executionLogEntry];
+        localStorage.setItem(localSettingsKey, JSON.stringify(parsedSettings));
+        localStorage.setItem('quantum_profile_settings_default', JSON.stringify(parsedSettings));
+      } catch {}
+    }
+
+    // 5. Safely sync to Supabase in background without throwing errors
+    try {
       if (supabase && activeUid) {
         if (existing && existing.id && !existing.id.startsWith('local-')) {
           await supabase
@@ -505,62 +581,25 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
           }
         }
 
-        if (newCompleted) {
-          const task = tasks.find(t => String(t.id) === stringTaskId);
-          const base = task?.task_target === 'High' ? 100 : (task?.task_target === 'Low' ? 40 : 60);
-          const start = task?.start_time || '09:00';
-          const duration = task?.duration_minutes || 45;
-
-          const logEntry = {
-            id: Math.random().toString(36).substring(2),
-            task_id: stringTaskId,
-            title: task?.name || 'Protocol Task',
-            pillar: task?.pillar || 'Mind',
-            scheduled_start: start,
-            scheduled_end: calculateEndTime(start, duration),
-            scheduled_duration: duration,
-            started_at: new Date().toISOString(),
-            ended_at: new Date().toISOString(),
-            duration_spent: duration,
-            status: 'completed',
-            reason: 'Completed via Timetable Hub',
-            xp_base: base,
-            xp_max_assigned: base,
-            xp_earned: base,
-            date: today
-          };
-
-          // Local settings execution logs fallback so offline & guest profiles also log to history
-          try {
-            const localSettingsKey = `quantum_profile_settings_${activeUid || 'default'}`;
-            const existingRaw = localStorage.getItem(localSettingsKey) || localStorage.getItem('quantum_profile_settings_default');
-            let parsedSettings = existingRaw ? JSON.parse(existingRaw) : {};
-            const localLogs = Array.isArray(parsedSettings.execution_logs) ? parsedSettings.execution_logs : [];
-            parsedSettings.execution_logs = [...localLogs, logEntry];
-            localStorage.setItem(localSettingsKey, JSON.stringify(parsedSettings));
-            localStorage.setItem('quantum_profile_settings_default', JSON.stringify(parsedSettings));
-          } catch {}
-
-          if (supabase && activeUid) {
-            await Promise.allSettled([
-              supabase.from('executions').insert([{
-                user_id: activeUid,
-                task_id: stringTaskId,
-                date_string: today
-              }]),
-              (async () => {
-                const { data: profileData } = await supabase.from('profiles').select('settings').eq('id', activeUid).single();
-                const currentSettings = profileData?.settings || {};
-                const existingLogs = Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : [];
-                await supabase.from('profiles').update({
-                  settings: {
-                    ...currentSettings,
-                    execution_logs: [...existingLogs, logEntry]
-                  }
-                }).eq('id', activeUid);
-              })()
-            ]);
-          }
+        if (newCompleted && executionLogEntry) {
+          await Promise.allSettled([
+            supabase.from('executions').insert([{
+              user_id: activeUid,
+              task_id: stringTaskId,
+              date_string: today
+            }]),
+            (async () => {
+              const { data: profileData } = await supabase.from('profiles').select('settings').eq('id', activeUid).single();
+              const currentSettings = profileData?.settings || {};
+              const existingLogs = Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : [];
+              await supabase.from('profiles').update({
+                settings: {
+                  ...currentSettings,
+                  execution_logs: [...existingLogs, executionLogEntry]
+                }
+              }).eq('id', activeUid);
+            })()
+          ]);
         }
       }
     } catch (supaErr) {

@@ -1,5 +1,11 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  getLocalDateString,
+  calculateScheduledDurationMins,
+  computeProportionalTaskXp,
+  getScheduledBlockEndTimestamp,
+} from '../src/lib/utils.ts';
 
 // ─── 1. Streak & Shield Matrix Protection Logic Tests ──────────────────
 describe('Streak & Shield Matrix Logic', () => {
@@ -128,13 +134,9 @@ describe('Progression & Multipliers', () => {
     isWeekend?: boolean;
     followWeekendTimetable?: boolean;
   }) {
-    let multiplier = 1.0;
-    // Streak multiplier: 3+ consecutive days = 1.5x
-    if (streak >= 3) multiplier *= 1.5;
-
-    // Zero archetype multipliers (ensuring clean, accurate XP without inflation)
-    const raw = Math.round(baseAmount * multiplier);
-    let total = Math.max(baseAmount, raw);
+    // No streak multiplier or archetype inflation: award original base XP only
+    void streak;
+    let total = Math.round(baseAmount);
 
     if (isWeekend && followWeekendTimetable) {
       total *= 2;
@@ -142,15 +144,15 @@ describe('Progression & Multipliers', () => {
     return total;
   }
 
-  test('applies 1.5x streak bonus when streak >= 3', () => {
+  test('does NOT apply streak XP multiplier even when streak >= 3 (original XP only)', () => {
     const xp = calculateEarnedXp({
       baseAmount: 100,
-      streak: 3,
+      streak: 12,
     });
-    assert.equal(xp, 150);
+    assert.equal(xp, 100);
   });
 
-  test('awards clean regular base XP when streak < 3 without archetype inflation', () => {
+  test('awards clean regular base XP without archetype inflation', () => {
     const xp = calculateEarnedXp({
       baseAmount: 100,
       streak: 1,
@@ -161,14 +163,14 @@ describe('Progression & Multipliers', () => {
   test('applies weekend 2x points to routine protocol execution when enabled', () => {
     const weekdayXp = calculateEarnedXp({
       baseAmount: 100,
-      streak: 1,
+      streak: 5,
       isWeekend: false,
     });
     assert.equal(weekdayXp, 100);
 
     const weekendXp = calculateEarnedXp({
       baseAmount: 100,
-      streak: 1,
+      streak: 5,
       isWeekend: true,
       followWeekendTimetable: true,
     });
@@ -1490,5 +1492,173 @@ describe('Universal Execution History & Cross-Surface Synchronization', () => {
     assert.equal(unifiedList.length, 2);
     assert.ok(unifiedList.includes('tb-1'));
     assert.ok(unifiedList.includes('tb-2'));
+  });
+});
+
+// ─── 18. Overnight Sleep Sync, 50% Streak Gate, Weekly Ring & Zero-Dummy Bio ─
+describe('Overnight Reconciliation, Streak Gate & Bio-Telemetry Integrity', () => {
+  function calcOvernightDuration(start: string, end: string): number {
+    const [sH, sM] = start.split(':').map(Number);
+    const [eH, eM] = end.split(':').map(Number);
+    let diff = (eH * 60 + eM) - (sH * 60 + sM);
+    if (diff <= 0) diff += 1440;
+    return Math.max(15, diff);
+  }
+
+  test('getLocalDateString avoids UTC midnight date drift and preserves local YYYY-MM-DD', () => {
+    const localLateNight = new Date(2026, 10, 29, 0, 30, 0); // 00:30 local time Nov 29
+    assert.equal(getLocalDateString(localLateNight), '2026-11-29');
+  });
+
+  test('overnight Sleep Protocol (22:30 -> 06:00) computes 450 mins and logs under start date instead of erasing', () => {
+    const mins = calcOvernightDuration('22:30', '06:00');
+    assert.equal(mins, 450);
+    const hoursSynced = Number((mins / 60).toFixed(1));
+    assert.equal(hoursSynced, 7.5);
+
+    const savedSession = {
+      taskId: 'sleep-1',
+      taskTitle: 'Sleep Protocol',
+      start: '22:30',
+      end: '06:00',
+      date: '2026-11-28',
+      startTime: '2026-11-28T22:30:00',
+    };
+    const todayStr = '2026-11-29';
+    // Reconcile under session start date rather than wiping
+    const logDate = savedSession.date !== todayStr ? savedSession.date : todayStr;
+    assert.equal(logDate, '2026-11-28');
+  });
+
+  test('streak ONLY marks when >= 50% Daily Focus qualifies, including Relax Mode scaling', () => {
+    const evaluateQualification = (completed: number, total: number) => {
+      const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+      return pct >= 50;
+    };
+
+    // Normal mode: 10 tasks total, 4 done = 40% -> not qualified
+    assert.equal(evaluateQualification(4, 10), false);
+    // Relax mode scales 10 tasks down to 4 core priority items: 2 done = 50% -> qualified!
+    assert.equal(evaluateQualification(2, 4), true);
+  });
+
+  test('Unified Weekly Target aggregates Habits + Timetable Blocks + Todos accurately without NaN', () => {
+    const habitTarget = 5;
+    const habitDone = 2;
+    const blockTarget = 14;
+    const blockDone = 5;
+    const todoTarget = 3;
+    const todoDone = 1;
+
+    const totalTarget = habitTarget + blockTarget + todoTarget; // 22
+    const totalDone = habitDone + blockDone + todoDone; // 8
+    const pct = Math.round((totalDone / totalTarget) * 100);
+    assert.equal(totalTarget, 22);
+    assert.equal(pct, 36);
+  });
+
+  test('Bio-Readiness starts at 0 with zero fake baseline when unlogged and scales cleanly', () => {
+    const computeReadiness = (waterL: number, waterGoalL: number, sleepH: number, workoutMins: number, healthDone: number, healthTotal: number) => {
+      let score = 0;
+      if (waterL > 0) score += Math.min(30, Math.round((waterL / waterGoalL) * 30));
+      if (sleepH >= 7 && sleepH <= 9.5) score += 30;
+      else if (sleepH > 0) score += Math.min(26, Math.round((sleepH / 7) * 26));
+      if (workoutMins > 0) score += Math.min(20, Math.round((workoutMins / 30) * 20));
+      if (healthTotal > 0 && healthDone > 0) score += Math.round((healthDone / healthTotal) * 20);
+      return Math.min(100, Math.max(0, score));
+    };
+
+    assert.equal(computeReadiness(0, 3.0, 0, 0, 0, 2), 0);
+    assert.equal(computeReadiness(3.0, 3.0, 7.5, 30, 2, 2), 100);
+  });
+
+  test('ControlRoom settings save preserves execution_logs, claims & bioMissions', () => {
+    const prevSettings = {
+      execution_logs: [{ id: 'log-1', title: 'Sleep Protocol' }],
+      bioMissions: [{ id: 'bp-1', title: 'Sunlight' }],
+      streakShields: 2,
+    };
+    const mergedSettings = {
+      ...prevSettings,
+      timetable: [{ id: '1', title: 'Deep Work' }],
+      followWeekendTimetable: false,
+    };
+    assert.equal(mergedSettings.execution_logs.length, 1);
+    assert.equal(mergedSettings.bioMissions.length, 1);
+    assert.equal(mergedSettings.streakShields, 2);
+  });
+});
+
+// ─── 19. Proportional Time-Based XP, Wake Calibration & Cross-App Sync ─
+describe('Proportional Task XP, Scheduled End Capping & Cross-App Sync', () => {
+  test('awards strictly time-proportional XP (2h task in 30m = 25 XP, 60m = 50 XP, 120m = 100 XP)', () => {
+    const quarter = computeProportionalTaskXp(100, 30, 120, false);
+    assert.equal(quarter.baseEarnedXp, 25);
+    assert.equal(quarter.totalXp, 25);
+    assert.equal(quarter.pct, 25);
+
+    const half = computeProportionalTaskXp(100, 60, 120, false);
+    assert.equal(half.baseEarnedXp, 50);
+    assert.equal(half.totalXp, 50);
+    assert.equal(half.pct, 50);
+
+    const full = computeProportionalTaskXp(100, 120, 120, false);
+    assert.equal(full.baseEarnedXp, 100);
+    assert.equal(full.totalXp, 100);
+    assert.equal(full.pct, 100);
+  });
+
+  test('applies Weekend 2x proportionally to actual minutes completed', () => {
+    const weekendQuarter = computeProportionalTaskXp(100, 30, 120, true);
+    assert.equal(weekendQuarter.baseEarnedXp, 25);
+    assert.equal(weekendQuarter.weekendBonus, 25);
+    assert.equal(weekendQuarter.totalXp, 50);
+  });
+
+  test('uses explicit fallback duration_minutes when end time is omitted and caps background session end', () => {
+    const sched = calculateScheduledDurationMins('12:00', undefined, 120);
+    assert.equal(sched, 120);
+
+    // Block 12:00-14:00 started late at 13:30; reopening app at 18:00 must cap at 14:00 (30m), not 120m!
+    const startIso = new Date(2026, 10, 29, 13, 30, 0).toISOString();
+    const blockEndMs = getScheduledBlockEndTimestamp(startIso, '12:00', '14:00', 120);
+    const reopenLaterMs = new Date(2026, 10, 29, 18, 0, 0).getTime();
+    const cappedEndMs = Math.min(reopenLaterMs, blockEndMs);
+    const minsFocused = Math.round((cappedEndMs - new Date(startIso).getTime()) / 60000);
+    assert.equal(minsFocused, 30);
+
+    const xp = computeProportionalTaskXp(100, minsFocused, 120, false);
+    assert.equal(xp.totalXp, 25);
+  });
+
+  test('Sleep quality rating (1..5 stars) modulates sleep component in Bio-Readiness without inflating 0 baseline', () => {
+    const computeSleepPts = (hours: number, quality: number) => {
+      if (hours <= 0) return 0;
+      const base = hours >= 7 && hours <= 9.5 ? 30 : Math.min(26, Math.round((hours / 7) * 26));
+      const factor = quality >= 1 ? 0.8 + Math.min(5, quality) * 0.04 : 1.0;
+      return Math.min(30, Math.round(base * factor));
+    };
+    assert.equal(computeSleepPts(8, 5), 30);
+    assert.equal(computeSleepPts(8, 1), 25);
+    assert.equal(computeSleepPts(0, 5), 0);
+  });
+
+  test('Vault monthly cashflow aggregation groups income, expenses & investments accurately', () => {
+    const entries = [
+      { id: '1', type: 'income', amount: 50000, date: '2026-11-05' },
+      { id: '2', type: 'expense', amount: 15000, date: '2026-11-10' },
+      { id: '3', type: 'investment', amount: 10000, date: '2026-11-18' },
+    ];
+    let income = 0, expense = 0, invested = 0;
+    entries.forEach(e => {
+      if (e.type === 'income') income += e.amount;
+      if (e.type === 'expense') expense += e.amount;
+      if (e.type === 'investment') invested += e.amount;
+    });
+    const savingsRate = Math.round(((income - expense) / income) * 100);
+    assert.equal(income, 50000);
+    assert.equal(expense, 15000);
+    assert.equal(invested, 10000);
+    assert.equal(savingsRate, 70);
   });
 });

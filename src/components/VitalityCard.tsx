@@ -4,6 +4,7 @@ import { HeartPulse, Check, Activity } from 'lucide-react';
 import { audio } from '../lib/audio';
 import { useProgression } from '../hooks/useProgression';
 import { supabase } from '../lib/supabaseClient';
+import { getLocalDateString } from '../lib/utils';
 
 interface HabitTask {
   id: number;
@@ -12,24 +13,19 @@ interface HabitTask {
 }
 
 export function VitalityCard({ onClick }: { onClick?: () => void }) {
-  const { addXp } = useProgression();
-  const [painLevel, setPainLevel] = useState(3);
+  const { state, addXp } = useProgression();
+  const [painLevel, setPainLevel] = useState(1);
   const [completedHabits, setCompletedHabits] = useState<number[]>([]);
   const [habits, setHabits] = useState<HabitTask[]>([]);
+  const [targetWeight, setTargetWeight] = useState(0);
+  const [currentWeight, setCurrentWeight] = useState(0);
+  const [startWeight, setStartWeight] = useState(0);
+  const [weightHistory, setWeightHistory] = useState<number[]>([]);
 
-  // Logic: Vitality Readiness Score
-  const calculateScore = () => {
-    let score = 100;
-    // Deduct 20 for each uncompleted habit, just as a placeholder logic
-    const uncompletedCount = habits.length - completedHabits.length;
-    score -= uncompletedCount * 20;
-    score -= (painLevel - 1) * 5;
-    return Math.max(0, score);
-  };
-
-  const readinessScore = calculateScore();
-
-  const [targetWeight, setTargetWeight] = useState(80);
+  // Logic: Vitality Readiness Score based on actual habits completed (0% if empty/unlogged)
+  const readinessScore = habits.length > 0
+    ? Math.max(0, Math.min(100, Math.round((completedHabits.length / habits.length) * 100) - (painLevel - 1) * 5))
+    : 0;
 
   useEffect(() => {
     const fetchUserData = async () => {
@@ -92,34 +88,50 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
               ]);
             }
           } else {
-            setHabits([
-              { id: 1, title: '5KM Mission', icon: 'Footprints' },
-              { id: 2, title: '100 Pushups', icon: 'Dumbbell' }
-            ]);
+            setHabits([]);
           }
         } catch (e) {
           console.error("Failed to parse habits", e);
         }
       }
+
+      // Load real weight telemetry across the last 7 days
+      const ownerKey = state.displayName || uid;
+      const weights: number[] = [];
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        const dStr = getLocalDateString(d);
+        const rawBio =
+          localStorage.getItem(`quantum_pulse_bio_${ownerKey}_${dStr}`) ||
+          localStorage.getItem(`quantum_pulse_bio_${uid}_${dStr}`) ||
+          localStorage.getItem(`quantum_pulse_bio_default_${dStr}`);
+        if (rawBio) {
+          try {
+            const parsed = JSON.parse(rawBio);
+            if (Number(parsed.weightKg) > 0) weights.push(Number(parsed.weightKg));
+          } catch {}
+        }
+      }
+      if (weights.length > 0) {
+        setStartWeight(weights[0]);
+        setCurrentWeight(weights[weights.length - 1]);
+        setWeightHistory(weights.length === 1 ? [weights[0], weights[0]] : weights);
+      }
     };
     fetchUserData();
-  }, []);
+  }, [state.displayName]);
 
-  // Weight Progress Logic
-  const startWeight = 98;
-  const currentWeight = 98; // as requested
-  const totalDrop = startWeight - targetWeight;
-  const currentDrop = startWeight - currentWeight;
-  // Make sure it has at least a small visual sliver if 0
-  const weightProgress = Math.max(2, (currentDrop / totalDrop) * 100);
+  const totalDrop = startWeight > 0 && targetWeight > 0 ? Math.abs(startWeight - targetWeight) : 0;
+  const currentDrop = startWeight > 0 && currentWeight > 0 ? Math.abs(startWeight - currentWeight) : 0;
+  const weightProgress = totalDrop > 0 ? Math.min(100, Math.round((currentDrop / totalDrop) * 100)) : 0;
 
-  // Simple SVG Line Chart Data (Weight Trend 7 Days)
-  const weightData = [98.5, 98.4, 98.3, 98.3, 98.2, 98.1, 98.0];
-  const chartMin = 97.5;
-  const chartMax = 98.8;
-  const svgPoints = weightData.map((w, i) => {
-    const x = (i / (weightData.length - 1)) * 100;
-    const y = 100 - ((w - chartMin) / (chartMax - chartMin)) * 100;
+  const weightSeries = weightHistory.length >= 2 ? weightHistory : (currentWeight > 0 ? [currentWeight, currentWeight] : []);
+  const chartMin = weightSeries.length > 0 ? Math.min(...weightSeries) - 1 : 0;
+  const chartMax = weightSeries.length > 0 ? Math.max(...weightSeries) + 1 : 100;
+  const svgPoints = weightSeries.map((w, i) => {
+    const x = (i / Math.max(1, weightSeries.length - 1)) * 100;
+    const y = 100 - ((w - chartMin) / Math.max(0.1, chartMax - chartMin)) * 100;
     return `${x},${y}`;
   }).join(' ');
 
@@ -174,10 +186,14 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
           <div className="flex justify-between items-end mb-3">
             <div>
               <h4 className="text-sm font-semibold text-textMain">Mass Transformation</h4>
-              <p className="text-xs text-textMuted mt-1">Start: {startWeight}kg | Target: {targetWeight}kg</p>
+              <p className="text-xs text-textMuted mt-1">
+                Start: {startWeight > 0 ? `${startWeight}kg` : 'Unlogged'} | Target: {targetWeight > 0 ? `${targetWeight}kg` : 'Not set'}
+              </p>
             </div>
             <div className="text-right">
-              <span className="text-xl font-bold text-textMain">{currentWeight} <span className="text-xs text-textMuted">kg</span></span>
+              <span className="text-xl font-bold text-textMain">
+                {currentWeight > 0 ? <>{currentWeight} <span className="text-xs text-textMuted">kg</span></> : 'Unlogged'}
+              </span>
             </div>
           </div>
 

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { DatabaseBackup, Check, Target, LogOut, Settings, User, Eye, EyeOff, Zap, BrainCircuit, Menu, X, Trophy, TrendingUp, Activity, SlidersHorizontal, Film, Compass } from 'lucide-react';
+import { DatabaseBackup, Check, Target, LogOut, Settings, User, Eye, EyeOff, Zap, BrainCircuit, Menu, X, Trophy, TrendingUp, Activity, SlidersHorizontal, Film, Compass, HeartPulse, Sparkles } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { audio } from '../lib/audio';
@@ -276,11 +276,14 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
   const navItems = [
     { id: 'dashboard',         icon: Zap,                label: 'Command Deck' },
     { id: 'targets',           icon: Compass,            label: 'Vision & Goals' },
+    { id: 'lab',               icon: HeartPulse,         label: 'Health Lab' },
     { id: 'videos',            icon: Film,               label: 'Reels Vault' },
     { id: 'practice',          icon: BrainCircuit,       label: 'The Arena' },
     { id: 'engagement',        icon: Activity,           label: 'Engagement' },
+    { id: 'analytics',         icon: TrendingUp,         label: 'Analytics' },
     { id: 'vault',             icon: TrendingUp,         label: 'Pulse & Vault' },
-    { id: 'rank',              icon: Trophy,             label: 'Ascension & AI' },
+    { id: 'ai_counsel',        icon: Sparkles,           label: 'AI Counsel' },
+    { id: 'rank',              icon: Trophy,             label: 'Ascension' },
     { id: 'strategic_control', icon: SlidersHorizontal,  label: 'Settings' },
   ];
 

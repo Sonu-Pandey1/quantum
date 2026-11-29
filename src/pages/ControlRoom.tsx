@@ -502,33 +502,26 @@ export function ControlRoom() {
         await new Promise(resolve => setTimeout(resolve, 300));
       }
 
-      // Save to profiles settings column
-      if (currentUid && supabase) {
-        try {
-          const { error } = await supabase.from('profiles').update({
-            display_name: userName,
-            goals: goals,
-            settings: {
-              theme: state.theme,
-              baselineLevel: baselineLevel,
-              timetable: tasks,
-              habits: habits,
-              roadmap: roadmap,
-              todos: todos,
-              weightGoal,
-              sapTarget,
-              sundayRest,
-              geminiApiKey: geminiKey
-            }
-          }).eq('id', currentUid);
+      // Save to profiles settings via updateProfile (preserves execution_logs, shields, bioMissions, targets)
+      const mergedSettingsPayload = {
+        ...(state.settings || {}),
+        theme: state.theme,
+        baselineLevel: baselineLevel,
+        timetable: tasks,
+        habits: habits,
+        roadmap: roadmap,
+        todos: todos,
+        weightGoal,
+        sapTarget,
+        sundayRest,
+        geminiApiKey: geminiKey
+      };
 
-          if (error) {
-            console.warn("Supabase Save Warning:", error);
-          }
-        } catch (profErr) {
-          console.warn("Non-fatal profiles cloud sync warning:", profErr);
-        }
-      }
+      await updateProfile({
+        display_name: userName,
+        goals: goals,
+        settings: mergedSettingsPayload
+      });
 
       window.dispatchEvent(new CustomEvent('quantum_config_updated'));
       window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
@@ -552,8 +545,9 @@ export function ControlRoom() {
     try {
       const [sh, sm] = start.split(':').map(Number);
       const [eh, em] = end.split(':').map(Number);
-      const diff = (eh * 60 + em) - (sh * 60 + sm);
-      return diff > 0 ? `${diff} min` : 'Custom';
+      let diff = (eh * 60 + em) - (sh * 60 + sm);
+      if (diff <= 0) diff += 1440; // Overnight span (e.g. 22:30 - 06:30)
+      return diff >= 60 && diff % 60 === 0 ? `${diff / 60}h` : `${diff} min`;
     } catch (e) {
       return 'Custom';
     }
@@ -574,7 +568,7 @@ export function ControlRoom() {
 
     const derivedCategory = pillarToCategory[newPillar];
 
-    const todayTasks = tasks.filter(t => t.dayOfWeek === activeDay);
+    const todayTasks = tasks.filter(t => activeDay === -1 ? (t.dayOfWeek === undefined || t.dayOfWeek === -1) : t.dayOfWeek === activeDay);
     let defaultStart = '09:00';
     if (todayTasks.length > 0) {
       const sorted = [...todayTasks].sort((a,b) => a.end.localeCompare(b.end));
@@ -591,7 +585,7 @@ export function ControlRoom() {
       title: newName.trim(),
       start: newStart || defaultStart,
       end: newEnd || defaultEnd,
-      dayOfWeek: activeDay,
+      dayOfWeek: activeDay === -1 ? undefined : activeDay,
       category: derivedCategory,
       pillar: newPillar,
       isWeekend: isWknd,
@@ -969,7 +963,7 @@ export function ControlRoom() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1">
           <AnimatePresence>
             {tasks
-              .filter(t => activeDay === -1 || t.dayOfWeek === activeDay || t.dayOfWeek === undefined)
+              .filter(t => activeDay === -1 || t.dayOfWeek === activeDay || t.dayOfWeek === undefined || t.dayOfWeek === -1)
               .map((task) => {
                 const isEditing = editingTaskId === task.id;
                 

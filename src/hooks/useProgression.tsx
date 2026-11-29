@@ -192,13 +192,15 @@ interface ProgressionContextType {
   addBuff: (buff: Buff) => void;
   setArchetype: (a: Archetype) => Promise<void>;
   updateProfile: (updates: Partial<{ archetype: Archetype; goals: string[]; onboarding_completed: boolean; display_name: string; settings: any }>) => Promise<void>;
+  appendExecutionLog: (logEntry: any) => Promise<void>;
+  evaluateDailyStreakQualification: (qualified: boolean, dateStr?: string) => Promise<void>;
   setTheme: (theme: string) => void;
   resetProgression: () => Promise<void>;
   showLevelUp: boolean;
   levelUpData: { pillar: Pillar | 'Global'; newLevel: number; newRank?: string } | null;
   closeLevelUp: () => void;
   loading: boolean;
-  claimTimetableTaskXp: (taskId: string, pillar: Pillar, label: string, baseAmount: number) => Promise<{ awarded: boolean; xpEarned: number; breakdown: XpBreakdown }>;
+  claimTimetableTaskXp: (taskId: string, pillar: Pillar, label: string, baseAmount: number, claimDate?: string) => Promise<{ awarded: boolean; xpEarned: number; breakdown: XpBreakdown }>;
   refuelStreakShield: (costXp?: number) => Promise<boolean>;
   deductXp: (target: Pillar | Partial<Record<Pillar, number>>, reason: string, amount?: number) => Promise<number>;
 }
@@ -295,12 +297,77 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
 
+    function mergeExecutionLogs(a: any[] = [], b: any[] = []): any[] {
+      const map = new Map<string, any>();
+      [...a, ...b].forEach((entry) => {
+        if (!entry) return;
+        const key = entry.id ? String(entry.id) : `${entry.task_id}_${entry.date}_${entry.ended_at || ''}`;
+        map.set(key, entry);
+      });
+      return Array.from(map.values());
+    }
+
     async function loadProfile() {
-      if (!supabase) { setLoading(false); return; }
+      if (!supabase) {
+        const localProg = localStorage.getItem('quantum_progression_default');
+        const localSettingsRaw = localStorage.getItem('quantum_profile_settings_default');
+        if (!cancelled && localProg) {
+          try {
+            const p = JSON.parse(localProg);
+            setTotalXp(Number(p.totalXp) || 0);
+            setPillarXp(p.pillarXp || EMPTY_PILLAR_XP);
+            setStreakCount(Number(p.streakCount) || 0);
+            setLastActivityDate(p.lastActivityDate || null);
+            totalXpRef.current = Number(p.totalXp) || 0;
+            pillarXpRef.current = p.pillarXp || EMPTY_PILLAR_XP;
+            streakCountRef.current = Number(p.streakCount) || 0;
+            lastActivityRef.current = p.lastActivityDate || null;
+          } catch {}
+        }
+        if (!cancelled && localSettingsRaw) {
+          try {
+            const ls = JSON.parse(localSettingsRaw);
+            setSettings(ls);
+            settingsRef.current = ls;
+          } catch {}
+        }
+        setLoading(false);
+        return;
+      }
 
       // FIX: use getSession() — reads from localStorage, no HTTP call, no 403
       const user = await getSessionUser();
-      if (!user) { setLoading(false); return; }
+      if (!user) {
+        // Offline Guest Mode local fallback
+        const localProg = localStorage.getItem('quantum_progression_default');
+        const localSettingsRaw = localStorage.getItem('quantum_profile_settings_default');
+        const guestOnboarding = localStorage.getItem('quantum_onboarding_default') === 'true';
+        if (!cancelled) {
+          if (localProg) {
+            try {
+              const p = JSON.parse(localProg);
+              setTotalXp(Number(p.totalXp) || 0);
+              setPillarXp(p.pillarXp || EMPTY_PILLAR_XP);
+              setStreakCount(Number(p.streakCount) || 0);
+              setLastActivityDate(p.lastActivityDate || null);
+              totalXpRef.current = Number(p.totalXp) || 0;
+              pillarXpRef.current = p.pillarXp || EMPTY_PILLAR_XP;
+              streakCountRef.current = Number(p.streakCount) || 0;
+              lastActivityRef.current = p.lastActivityDate || null;
+            } catch {}
+          }
+          if (localSettingsRaw) {
+            try {
+              const ls = JSON.parse(localSettingsRaw);
+              setSettings(ls);
+              settingsRef.current = ls;
+            } catch {}
+          }
+          if (guestOnboarding) setOnboardingCompleted(true);
+          setLoading(false);
+        }
+        return;
+      }
 
       userIdRef.current = user.id;
 
@@ -322,7 +389,23 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         const dbName = (profile as any).display_name || '';
 
         const localBuffs = JSON.parse(localStorage.getItem(`quantum_buffs_${user.id}`) || '[]');
-        const dbSettings = (profile as any).settings || {};
+        const rawDbSettings = (profile as any).settings || {};
+        // Merge any un-synced local execution logs saved offline or pre-refresh
+        let localSettings: any = {};
+        try {
+          const lRaw = localStorage.getItem(`quantum_profile_settings_${user.id}`) || localStorage.getItem('quantum_profile_settings_default');
+          if (lRaw) localSettings = JSON.parse(lRaw);
+        } catch {}
+        const mergedLogs = mergeExecutionLogs(rawDbSettings.execution_logs || [], localSettings.execution_logs || []);
+        const dbSettings = {
+          ...rawDbSettings,
+          execution_logs: mergedLogs,
+        };
+        try {
+          localStorage.setItem(`quantum_profile_settings_${user.id}`, JSON.stringify(dbSettings));
+          localStorage.setItem('quantum_profile_settings_default', JSON.stringify(dbSettings));
+        } catch {}
+
         const dbTheme = dbSettings.theme || localStorage.getItem(`quantum_theme_${user.id}`) || 'quantum';
         const dbBaselineLevel = Number(dbSettings.baselineLevel) || 0;
         const dbXpClaims = dbSettings.timetableXpClaims || JSON.parse(localStorage.getItem(`quantum_xp_claims_${user.id}`) || '{}');
@@ -479,137 +562,51 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true; };
   }, []);
 
-  // ── addXp: reads refs, writes to DB ──────────────────────────────────────
+  // ── addXp: reads refs, writes to DB & Local (Original base XP only; streak qualified separately at 50%+ daily focus) ─
   const addXp = useCallback(async (pillar: Pillar, actionType: string, baseAmount: number): Promise<number> => {
-    if (!supabase) return 0;
-
     let userId = userIdRef.current;
-    if (!userId) {
+    if (!userId && supabase) {
       const user = await getSessionUser();
-      if (!user) return 0;
-      userId = user.id;
-      userIdRef.current = userId;
+      if (user) {
+        userId = user.id;
+        userIdRef.current = userId;
+      }
     }
-
+    const activeUid = userId || 'default';
     const today = format(new Date(), 'yyyy-MM-dd');
 
     // Store previous values for rollback
     const prevPillarXp = { ...pillarXpRef.current };
     const prevTotalXp = totalXpRef.current;
-    const prevStreak = streakCountRef.current;
-    const prevLastActivity = lastActivityRef.current;
+    const currentStreak = streakCountRef.current;
 
     const rollback = () => {
       setPillarXp(prevPillarXp);
       setTotalXp(prevTotalXp);
-      setStreakCount(prevStreak);
-      setLastActivityDate(prevLastActivity);
       pillarXpRef.current = prevPillarXp;
       totalXpRef.current = prevTotalXp;
-      streakCountRef.current = prevStreak;
-      lastActivityRef.current = prevLastActivity;
     };
 
     const currentPillarXp = { ...pillarXpRef.current };
     const currentTotalXp = totalXpRef.current;
-    let currentStreak = streakCountRef.current;
-    let newLastActivity = lastActivityRef.current;
 
-    // Activity streak logic with Streak Shield defense
-    let shieldUsed = false;
-    if (newLastActivity) {
-      const diffDays = Math.round(
-        (new Date(today).getTime() - new Date(newLastActivity).getTime()) / 86400000
-      );
-      if (diffDays === 1) {
-        currentStreak += 1;
-        newLastActivity = today;
-      } else if (diffDays > 1) {
-        const availableShields = settingsRef.current?.streakShields !== undefined
-          ? Number(settingsRef.current.streakShields)
-          : Math.min(3, Math.floor(prevStreak / 7));
-        const missedDays = diffDays - 1;
-
-        if (missedDays <= availableShields && availableShields > 0) {
-          shieldUsed = true;
-          currentStreak = prevStreak + 1;
-          newLastActivity = today;
-          const remainingShields = Math.max(0, availableShields - missedDays);
-
-          const updatedSettings = {
-            ...settingsRef.current,
-            streakShields: remainingShields,
-            lastShieldUsedDate: today,
-          };
-          setSettings(updatedSettings);
-          settingsRef.current = updatedSettings;
-
-          if (supabase && userIdRef.current) {
-            supabase.from('profiles').update({ settings: updatedSettings }).eq('id', userIdRef.current).then();
-          }
-
-          import('react-hot-toast').then(({ default: toast }) => {
-            toast.success(`🛡️ Streak Shield Activated! Consumed ${missedDays} shield(s) to protect your ${currentStreak}-day streak!`, {
-              icon: '🛡️',
-              duration: 5000,
-            });
-          }).catch(() => {});
-        } else {
-          currentStreak = 1;
-          newLastActivity = today;
-        }
-      }
-    } else {
-      currentStreak = 1;
-      newLastActivity = today;
-    }
-
-    // Auto-award free Streak Shield every 7 consecutive days if not capped at 3
-    if (!shieldUsed && currentStreak > prevStreak && currentStreak % 7 === 0) {
-      const currentShields = settingsRef.current?.streakShields !== undefined
-        ? Number(settingsRef.current.streakShields)
-        : Math.min(3, Math.floor((currentStreak - 1) / 7));
-      if (currentShields < 3) {
-        const nextShields = Math.min(3, currentShields + 1);
-        const updatedSettings = {
-          ...settingsRef.current,
-          streakShields: nextShields,
-        };
-        setSettings(updatedSettings);
-        settingsRef.current = updatedSettings;
-        if (supabase && userIdRef.current) {
-          supabase.from('profiles').update({ settings: updatedSettings }).eq('id', userIdRef.current).then();
-        }
-        import('react-hot-toast').then(({ default: toast }) => {
-          toast.success(`🛡️ New Streak Shield Earned! (${nextShields}/3 Armed)`, {
-            icon: '🛡️',
-            duration: 5000,
-          });
-        }).catch(() => {});
-      }
-    }
-
-    // ── Multipliers ──────────────────
+    // ── Multipliers: Only Original Base XP (no streak multiplier); Weekend 2x passed via claimTimetableTaskXp ─
     let finalMultiplier = 1.0;
 
-    // 1. Streak bonus: 3+ consecutive days = 1.5×
-    if (currentStreak >= 3) finalMultiplier *= 1.5;
-
-    // 2. Active buffs
     const activeBuffs = buffsRef.current.filter(b => b.expiresAt > Date.now() && (b.type === pillar || b.type === 'Global'));
     activeBuffs.forEach(b => { finalMultiplier *= b.multiplier; });
 
-    const rawAmount  = Math.round(baseAmount * finalMultiplier);
+    const rawAmount = Math.round(baseAmount * finalMultiplier);
     const finalAmount = Math.max(baseAmount, rawAmount);
 
-    const newPillarXp = currentPillarXp[pillar] + finalAmount;
+    const newPillarXp = (currentPillarXp[pillar] || 0) + finalAmount;
     const newTotalXp = currentTotalXp + finalAmount;
     const updatedPillarXp: Record<Pillar, number> = { ...currentPillarXp, [pillar]: newPillarXp };
 
     // Level-up detection (before updating state)
     const oldTotalLevel = calculateLevel(currentTotalXp, baselineLevelRef.current);
     const newTotalLevel = calculateLevel(newTotalXp, baselineLevelRef.current);
-    const oldPillarLevel = calculateLevel(currentPillarXp[pillar], baselineLevelRef.current);
+    const oldPillarLevel = calculateLevel(currentPillarXp[pillar] || 0, baselineLevelRef.current);
     const newPillarLevel = calculateLevel(newPillarXp, baselineLevelRef.current);
 
     if (newTotalLevel > oldTotalLevel) {
@@ -641,9 +638,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       const newIds = Array.from(new Set([...currentEarnedBadges, ...newlyEarned.map(b => b.id)]));
       setEarnedBadgeIds(newIds);
       earnedBadgeIdsRef.current = newIds;
-      localStorage.setItem(`quantum_badges_${userId}`, JSON.stringify(newIds));
+      localStorage.setItem(`quantum_badges_${activeUid}`, JSON.stringify(newIds));
 
-      if (supabase) {
+      if (supabase && userId) {
         void supabase.from('user_earned_badges')
           .upsert(
             newlyEarned.map(b => ({ user_id: userId, badge_id: b.id, earned_at: new Date().toISOString() })),
@@ -655,39 +652,38 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     // Optimistic UI update + sync refs
     setPillarXp(updatedPillarXp);
     setTotalXp(newTotalXp);
-    setStreakCount(currentStreak);
-    setLastActivityDate(newLastActivity);
     pillarXpRef.current = updatedPillarXp;
     totalXpRef.current = newTotalXp;
-    streakCountRef.current = currentStreak;
-    lastActivityRef.current = newLastActivity;
 
-    const uid = userId;
+    try {
+      localStorage.setItem(`quantum_progression_${activeUid}`, JSON.stringify({
+        totalXp: newTotalXp,
+        pillarXp: updatedPillarXp,
+        streakCount: currentStreak,
+        lastActivityDate: lastActivityRef.current,
+      }));
+    } catch {}
 
-    void (async () => {
-      if (!supabase) return;
+    if (supabase && userId) {
+      void (async () => {
+        const { error } = await supabase
+          .from('profiles')
+          .update({
+            total_xp: newTotalXp,
+            pillar_xp: updatedPillarXp,
+          })
+          .eq('id', userId);
 
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          total_xp: newTotalXp,
-          pillar_xp: updatedPillarXp,
-          streak_count: currentStreak,
-          last_activity_date: newLastActivity,
-        })
-        .eq('id', uid);
+        if (error) {
+          console.warn('[addXp] profile update failed:', error.message);
+          rollback();
+        }
+      })();
 
-      if (error) {
-        console.warn('[addXp] profile update failed:', error.message);
-        rollback();
-      }
-    })();
-
-    if (supabase) {
       supabase
         .from('activity_logs')
         .insert({
-          user_id: uid,
+          user_id: userId,
           action_type: actionType,
           pillar,
           xp_earned: finalAmount,
@@ -699,7 +695,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
       supabase
         .rpc('increment_daily_activity', {
-          p_user_id: uid,
+          p_user_id: userId,
           p_date: today,
           p_amount: finalAmount,
         })
@@ -711,14 +707,208 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     return finalAmount;
   }, []);
 
+  // ── Streak Qualification: Today's streak is ONLY marked when >=50% daily target / Daily Bonus is qualified ─
+  const evaluateDailyStreakQualification = useCallback(async (qualified: boolean, dateStr?: string): Promise<void> => {
+    const today = dateStr || format(new Date(), 'yyyy-MM-dd');
+    let userId = userIdRef.current;
+    if (!userId && supabase) {
+      const user = await getSessionUser();
+      if (user) {
+        userId = user.id;
+        userIdRef.current = userId;
+      }
+    }
+    const activeUid = userId || 'default';
+    const currentSettings = settingsRef.current || {};
+    const prevQualifiedToday = currentSettings.lastStreakQualifiedDate === today || lastActivityRef.current === today;
+
+    if (qualified) {
+      if (prevQualifiedToday) return; // Already marked today!
+
+      const prevStreak = streakCountRef.current;
+      const prevLastAct = lastActivityRef.current;
+      let nextStreak = prevStreak;
+      let shieldUsed = false;
+      let nextShields = currentSettings.streakShields !== undefined
+        ? Number(currentSettings.streakShields)
+        : Math.min(3, Math.floor(prevStreak / 7));
+
+      if (prevLastAct) {
+        const diffDays = Math.round(
+          (new Date(today).getTime() - new Date(prevLastAct).getTime()) / 86400000
+        );
+        if (diffDays === 1) {
+          nextStreak = prevStreak + 1;
+        } else if (diffDays > 1) {
+          const missedDays = diffDays - 1;
+          if (missedDays <= nextShields && nextShields > 0) {
+            shieldUsed = true;
+            nextStreak = prevStreak + 1;
+            nextShields = Math.max(0, nextShields - missedDays);
+            import('react-hot-toast').then(({ default: toast }) => {
+              toast.success(`🛡️ Streak Shield Activated! Consumed ${missedDays} shield(s) to protect your ${nextStreak}-day streak!`, {
+                icon: '🛡️',
+                duration: 5000,
+              });
+            }).catch(() => {});
+          } else {
+            nextStreak = 1;
+          }
+        } else {
+          nextStreak = Math.max(1, prevStreak);
+        }
+      } else {
+        nextStreak = 1;
+      }
+
+      // Auto-award free Streak Shield every 7 consecutive days (capped at 3)
+      if (!shieldUsed && nextStreak > prevStreak && nextStreak % 7 === 0 && nextShields < 3) {
+        nextShields = Math.min(3, nextShields + 1);
+        import('react-hot-toast').then(({ default: toast }) => {
+          toast.success(`🛡️ New Streak Shield Earned! (${nextShields}/3 Armed)`, {
+            icon: '🛡️',
+            duration: 5000,
+          });
+        }).catch(() => {});
+      }
+
+      const updatedSettings = {
+        ...currentSettings,
+        streakShields: nextShields,
+        lastStreakQualifiedDate: today,
+        streakBeforeToday: prevStreak,
+        lastActivityBeforeToday: prevLastAct,
+        ...(shieldUsed ? { lastShieldUsedDate: today } : {}),
+      };
+
+      setStreakCount(nextStreak);
+      setLastActivityDate(today);
+      setSettings(updatedSettings);
+      streakCountRef.current = nextStreak;
+      lastActivityRef.current = today;
+      settingsRef.current = updatedSettings;
+
+      try {
+        localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(updatedSettings));
+        localStorage.setItem('quantum_profile_settings_default', JSON.stringify(updatedSettings));
+        localStorage.setItem(`quantum_progression_${activeUid}`, JSON.stringify({
+          totalXp: totalXpRef.current,
+          pillarXp: pillarXpRef.current,
+          streakCount: nextStreak,
+          lastActivityDate: today,
+        }));
+      } catch {}
+
+      if (supabase && userId) {
+        void supabase.from('profiles').update({
+          streak_count: nextStreak,
+          last_activity_date: today,
+          settings: updatedSettings,
+        }).eq('id', userId);
+      }
+
+      toast.success(`🔥 Today's Streak Locked! (${nextStreak}d Streak — 50%+ Daily Target Achieved)`, {
+        duration: 4500,
+        icon: '🔥'
+      });
+    } else {
+      // Only revert if today's streak was just marked today and user unchecked tasks back below 50% (and daily bonus isn't claimed)
+      const bonusClaimedToday = [
+        `quantum_pulse_bonus_default_${today}`,
+        `quantum_daily_bonus_default_${today}`,
+        userId ? `quantum_pulse_bonus_${userId}_${today}` : null,
+        userId ? `quantum_daily_bonus_${userId}_${today}` : null,
+      ].filter(Boolean).some(k => localStorage.getItem(k as string) === 'true');
+
+      if (!bonusClaimedToday && currentSettings.lastStreakQualifiedDate === today && currentSettings.streakBeforeToday !== undefined) {
+        const restoredStreak = Number(currentSettings.streakBeforeToday) || 0;
+        const restoredDate = currentSettings.lastActivityBeforeToday || null;
+        const updatedSettings = {
+          ...currentSettings,
+          lastStreakQualifiedDate: restoredDate,
+        };
+        delete updatedSettings.streakBeforeToday;
+        delete updatedSettings.lastActivityBeforeToday;
+
+        setStreakCount(restoredStreak);
+        setLastActivityDate(restoredDate);
+        setSettings(updatedSettings);
+        streakCountRef.current = restoredStreak;
+        lastActivityRef.current = restoredDate;
+        settingsRef.current = updatedSettings;
+
+        if (supabase && userId) {
+          void supabase.from('profiles').update({
+            streak_count: restoredStreak,
+            last_activity_date: restoredDate,
+            settings: updatedSettings,
+          }).eq('id', userId);
+        }
+      }
+    }
+  }, []);
+
+  // Safe, race-free execution log appender that preserves all existing logs across localStorage & Supabase
+  const appendExecutionLog = useCallback(async (logEntry: any): Promise<void> => {
+    let userId = userIdRef.current;
+    if (!userId && supabase) {
+      const user = await getSessionUser();
+      if (user) {
+        userId = user.id;
+        userIdRef.current = userId;
+      }
+    }
+    const activeUid = userId || 'default';
+
+    let existingLocalLogs: any[] = [];
+    try {
+      const raw = localStorage.getItem(`quantum_profile_settings_${activeUid}`) || localStorage.getItem('quantum_profile_settings_default');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (Array.isArray(p.execution_logs)) existingLocalLogs = p.execution_logs;
+      }
+    } catch {}
+
+    const refLogs = Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : [];
+    const map = new Map<string, any>();
+    [...existingLocalLogs, ...refLogs, logEntry].forEach((entry) => {
+      if (!entry) return;
+      const key = entry.id ? String(entry.id) : `${entry.task_id}_${entry.date}_${entry.ended_at || ''}`;
+      map.set(key, entry);
+    });
+    const mergedLogs = Array.from(map.values());
+
+    const mergedSettings = {
+      ...(settingsRef.current || {}),
+      execution_logs: mergedLogs,
+    };
+
+    setSettings(mergedSettings);
+    settingsRef.current = mergedSettings;
+
+    try {
+      localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(mergedSettings));
+      localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+    } catch {}
+
+    if (supabase && userId) {
+      try {
+        await supabase.from('profiles').update({ settings: mergedSettings }).eq('id', userId);
+      } catch (err) {
+        console.warn('[appendExecutionLog] remote sync warning:', err);
+      }
+    }
+  }, []);
+
   // Secure Timetable XP Claiming Ledger with Detailed Breakdown
   const claimTimetableTaskXp = useCallback(async (
     taskId: string,
     pillar: Pillar,
     label: string,
-    baseAmount: number
+    baseAmount: number,
+    claimDate?: string
   ): Promise<{ awarded: boolean; xpEarned: number; breakdown: XpBreakdown }> => {
-    const today = format(new Date(), 'yyyy-MM-dd');
+    const today = claimDate || format(new Date(), 'yyyy-MM-dd');
     const claims = { ...timetableXpClaimsRef.current };
     const todayClaims = claims[today] ? [...claims[today]] : [];
 
@@ -742,31 +932,39 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     const uid = userIdRef.current || 'default';
     localStorage.setItem(`quantum_xp_claims_${uid}`, JSON.stringify(newClaims));
 
-    // Calculate detailed breakdown
-    const currentStreak = streakCountRef.current;
+    // Only original base XP + weekend bonus passed by caller (no streak multiplier)
     const baseEarned = baseAmount;
-    const streakBonus = currentStreak >= 3 ? Math.floor(baseEarned * 0.5) : 0;
-
-    // Standard task XP awarding based on priority target without archetype multipliers
     const totalToAward = baseAmount;
     const earned = await addXp(pillar, label, totalToAward);
 
     const breakdown: XpBreakdown = {
       base: baseEarned,
-      streakBonus,
+      streakBonus: 0,
       archetypeBonus: 0,
       total: earned
     };
+
+    const updatedSettings = {
+      ...(settingsRef.current || {}),
+      timetableXpClaims: newClaims,
+    };
+    setSettings(updatedSettings);
+    settingsRef.current = updatedSettings;
+    try {
+      localStorage.setItem(`quantum_profile_settings_${uid}`, JSON.stringify(updatedSettings));
+      localStorage.setItem('quantum_profile_settings_default', JSON.stringify(updatedSettings));
+    } catch {}
 
     if (supabase && uid !== 'default') {
       try {
         const { data } = await supabase.from('profiles').select('settings').eq('id', uid).single();
         const currentSettings = data?.settings || {};
-        const updatedSettings = {
+        const mergedRemote = {
           ...currentSettings,
+          ...updatedSettings,
           timetableXpClaims: newClaims
         };
-        await supabase.from('profiles').update({ settings: updatedSettings }).eq('id', uid);
+        await supabase.from('profiles').update({ settings: mergedRemote }).eq('id', uid);
       } catch (e) {
         console.error('[useProgression] Failed to sync timetable XP claims:', e);
       }
@@ -1003,6 +1201,8 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         },
         addXp,
         claimTimetableTaskXp,
+        appendExecutionLog,
+        evaluateDailyStreakQualification,
         addBuff: (buff: Buff) => {
           const newBuffs = [...buffs, buff];
           setBuffs(newBuffs);
@@ -1017,6 +1217,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           }
         },
         updateProfile: async (updates: any) => {
+          const activeUid = userIdRef.current || 'default';
           if (updates.archetype) {
             setArchetype(updates.archetype);
             archetypeRef.current = updates.archetype;
@@ -1024,19 +1225,40 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           if (updates.goals) setGoals(updates.goals);
           if (updates.onboarding_completed !== undefined) {
             setOnboardingCompleted(updates.onboarding_completed);
-            if (userIdRef.current) {
-              localStorage.setItem(`quantum_onboarding_${userIdRef.current}`, updates.onboarding_completed.toString());
-            }
+            localStorage.setItem(`quantum_onboarding_${activeUid}`, updates.onboarding_completed.toString());
+            localStorage.setItem('quantum_onboarding_default', updates.onboarding_completed.toString());
           }
           if (updates.display_name) setDisplayName(updates.display_name);
           if (updates.settings) {
-            const mergedSettings = { ...settingsRef.current, ...updates.settings };
+            const curRef = settingsRef.current || {};
+            // Safeguard execution_logs so stale callers never drop logs
+            const curLogs = Array.isArray(curRef.execution_logs) ? curRef.execution_logs : [];
+            const updLogs = Array.isArray(updates.settings.execution_logs) ? updates.settings.execution_logs : [];
+            const logMap = new Map<string, any>();
+            [...curLogs, ...updLogs].forEach((entry) => {
+              if (!entry) return;
+              const key = entry.id ? String(entry.id) : `${entry.task_id}_${entry.date}_${entry.ended_at || ''}`;
+              logMap.set(key, entry);
+            });
+            const safeLogs = Array.from(logMap.values());
+
+            const mergedSettings = {
+              ...curRef,
+              ...updates.settings,
+              execution_logs: safeLogs.length > 0 ? safeLogs : (updates.settings.execution_logs || curLogs),
+            };
             setSettings(mergedSettings);
             settingsRef.current = mergedSettings;
-            if (userIdRef.current) {
-              localStorage.setItem(`quantum_todos_${userIdRef.current}`, JSON.stringify(mergedSettings.todos || []));
-              localStorage.setItem(`quantum_timetable_${userIdRef.current}`, JSON.stringify(mergedSettings.timetable || []));
-            }
+            try {
+              localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(mergedSettings));
+              localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+              if (mergedSettings.todos) {
+                localStorage.setItem(`quantum_todos_${activeUid}`, JSON.stringify(mergedSettings.todos));
+              }
+              if (mergedSettings.timetable) {
+                localStorage.setItem(`quantum_timetable_${activeUid}`, JSON.stringify(mergedSettings.timetable));
+              }
+            } catch {}
             if (updates.settings.baselineLevel !== undefined) {
               setBaselineLevel(updates.settings.baselineLevel);
               baselineLevelRef.current = updates.settings.baselineLevel;

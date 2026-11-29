@@ -111,11 +111,7 @@ export function useEngagement() {
       });
 
       const todayStr = format(new Date(), 'yyyy-MM-dd');
-      const effectiveStreak = Math.max(
-        profile?.current_login_streak ?? 0,
-        profile?.streak_count ?? 0,
-        1
-      );
+      const effectiveStreak = profile?.streak_count ?? 0;
       const effectiveLongest = Math.max(
         profile?.longest_login_streak ?? 0,
         effectiveStreak
@@ -123,8 +119,7 @@ export function useEngagement() {
       const effectiveLoginDays = Math.max(
         totalLoginDays ?? 0,
         totalActiveDays ?? 0,
-        effectiveStreak,
-        1
+        effectiveStreak
       );
       const effectiveActiveDays = Math.max(
         totalActiveDays ?? 0,

@@ -8,6 +8,9 @@ import {
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
+import { getLocalDateString } from '../lib/utils';
+import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 
 export interface LedgerEntry {
   id: string;
@@ -18,61 +21,99 @@ export interface LedgerEntry {
   date: string;
 }
 
-const DEFAULT_ENTRIES: LedgerEntry[] = [
-  { id: 'v-1', title: 'SAP BTP & Full-Stack Cert Prep', amount: 3500, type: 'investment', pillar: 'Study', date: '2026-10-10' },
-  { id: 'v-2', title: 'Index Fund SIP Investment', amount: 5000, type: 'asset', pillar: 'Finance', date: '2026-10-12' },
-  { id: 'v-3', title: 'Freelance Software Consultation', amount: 15000, type: 'income', pillar: 'Finance', date: '2026-10-14' },
-];
+const LEGACY_VAULT_SEED_IDS = new Set(['v-1', 'v-2', 'v-3']);
 
 export function Vault() {
-  const { state, addXp } = useProgression();
+  const { state, addXp, updateProfile } = useProgression();
   const { xp, level, displayName } = state;
   const uid = displayName || 'operator';
 
-  // ── Financial Ledger State ──────────────────────────────────────────
+  // ── Financial Ledger State (Zero Fake Entries) ───────────────────────
   const storageKey = `quantum_vault_ledger_${uid}`;
   const [entries, setEntries] = useState<LedgerEntry[]>(() => {
+    const stripSeeds = (arr: any[]) =>
+      arr.filter((item: any) => !(LEGACY_VAULT_SEED_IDS.has(item.id) && String(item.date || '').startsWith('2026-10-')));
+
     const saved = localStorage.getItem(storageKey);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return stripSeeds(parsed);
       } catch {}
     }
-    // Check legacy investments key
     const legacy = localStorage.getItem(`quantum_investments_${uid}`);
     if (legacy) {
       try {
         const parsed = JSON.parse(legacy);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return stripSeeds(parsed);
       } catch {}
     }
-    return DEFAULT_ENTRIES;
+    return [];
   });
 
-  // Persist locally & sync
+  // Persist locally & notify LedgerCard
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(entries));
     localStorage.setItem(`quantum_investments_${uid}`, JSON.stringify(entries));
+    window.dispatchEvent(new CustomEvent('quantum_investments_updated', { detail: entries }));
   }, [entries, storageKey, uid]);
 
-  // Compute live financial totals
+  useEffect(() => {
+    const syncExternal = () => {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setEntries(parsed);
+        }
+      } catch {}
+    };
+    window.addEventListener('storage', syncExternal);
+    return () => window.removeEventListener('storage', syncExternal);
+  }, [storageKey]);
+
+  // Compute live financial totals & real Monthly Cashflow Breakdown
   const financials = useMemo(() => {
     let totalInvestments = 0;
     let totalIncome = 0;
     let totalExpenses = 0;
     let totalAssets = 0;
+    const byMonth: Record<string, { month: string; income: number; expense: number; invested: number }> = {};
 
     entries.forEach(e => {
       const amt = Number(e.amount) || 0;
-      if (e.type === 'investment') totalInvestments += amt;
-      else if (e.type === 'income') totalIncome += amt;
-      else if (e.type === 'expense') totalExpenses += amt;
-      else if (e.type === 'asset') totalAssets += amt;
+      const monthKey = String(e.date || '').slice(0, 7) || getLocalDateString().slice(0, 7);
+      if (!byMonth[monthKey]) {
+        byMonth[monthKey] = { month: monthKey, income: 0, expense: 0, invested: 0 };
+      }
+      if (e.type === 'investment') {
+        totalInvestments += amt;
+        byMonth[monthKey].invested += amt;
+      } else if (e.type === 'income') {
+        totalIncome += amt;
+        byMonth[monthKey].income += amt;
+      } else if (e.type === 'expense') {
+        totalExpenses += amt;
+        byMonth[monthKey].expense += amt;
+      } else if (e.type === 'asset') {
+        totalAssets += amt;
+        byMonth[monthKey].invested += amt;
+      }
     });
 
     const netWorth = (totalIncome + totalAssets + totalInvestments) - totalExpenses;
     const cashReserve = Math.max(0, totalIncome - totalExpenses);
+    const savingsRate = totalIncome > 0 ? Math.max(0, Math.round(((totalIncome - totalExpenses) / totalIncome) * 100)) : 0;
+    const monthlyBreakdown = Object.values(byMonth)
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .slice(-6)
+      .map(m => {
+        const dt = new Date(`${m.month}-15T12:00:00`);
+        return {
+          ...m,
+          label: isNaN(dt.getTime()) ? m.month : dt.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }),
+        };
+      });
 
     return {
       totalInvestments,
@@ -81,6 +122,8 @@ export function Vault() {
       totalAssets,
       netWorth: Math.max(0, netWorth),
       cashReserve,
+      savingsRate,
+      monthlyBreakdown,
     };
   }, [entries]);
 
@@ -100,8 +143,7 @@ export function Vault() {
     }
 
     audio.playSuccess();
-    const now = new Date();
-    const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const dateStr = getLocalDateString();
 
     const newEntry: LedgerEntry = {
       id: `v-${Date.now()}`,
@@ -114,13 +156,19 @@ export function Vault() {
 
     setEntries(prev => [newEntry, ...prev]);
 
+    // Auto-sync Finance habits & milestones
+    const res = syncHabitFromExternal(uid, /ledger|cashflow|wealth|finance|audit|invest/i, dateStr, 'Finance');
+    if (mType === 'investment' || mType === 'asset') {
+      await incrementMatchingTargetMilestone('Finance', /portfolio|asset|monetizable|project/i, 1, state.settings, updateProfile, undefined, uid);
+    }
+
     // Award Finance XP on wealth investments
     if (mType === 'investment' || mType === 'asset') {
       const xpGained = Math.min(100, Math.max(20, Math.round(val / 100)));
       await addXp(mPillar, `Vault: Logged ${mTitle.trim()}`, xpGained);
-      toast.success(`🎉 Asset Logged! +${xpGained} ${mPillar} XP`);
+      toast.success(`🎉 Asset Logged! +${xpGained} ${mPillar} XP${res.syncedHabitNames.length > 0 ? ` · Checked ${res.syncedHabitNames[0]}` : ''}`);
     } else {
-      toast.success('Transaction Recorded in Ledger');
+      toast.success(`Transaction Recorded in Ledger${res.syncedHabitNames.length > 0 ? ` · Checked ${res.syncedHabitNames[0]}` : ''}`);
     }
 
     setMTitle('');
@@ -265,52 +313,64 @@ export function Vault() {
           </motion.div>
         </div>
 
-        {/* The Compounding Protocol */}
+        {/* Real Monthly Cashflow & Capital Velocity */}
         <div className="lg:col-span-2">
           <div className="glass-panel p-6 md:p-8 border border-white/5 bg-black/40 rounded-3xl relative overflow-hidden h-full flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
               <div>
                 <h3 className="text-lg font-black text-textMain flex items-center">
-                  <Zap size={18} className="mr-2 text-yellow-500" /> The Compounding Protocol
+                  <Zap size={18} className="mr-2 text-yellow-500" /> Monthly Cashflow & Capital Telemetry
                 </h3>
-                <p className="text-xs text-textMuted mt-0.5">Projecting total system capital over time</p>
+                <p className="text-xs text-textMuted mt-0.5">Income vs Expenses & Invested Capital grouped from your live ledger</p>
               </div>
-              <div className="flex items-center space-x-2 px-3 py-1 bg-yellow-500/10 rounded-full border border-yellow-500/20">
-                <ArrowUpRight size={14} className="text-yellow-500" />
-                <span className="text-[10px] font-bold text-yellow-500 uppercase">+12.4% Annualized</span>
+              <div className="flex items-center space-x-2 px-3 py-1 bg-emerald-500/10 rounded-full border border-emerald-500/20 self-start sm:self-auto">
+                <ArrowUpRight size={14} className="text-emerald-400" />
+                <span className="text-[10px] font-bold text-emerald-400 uppercase">{financials.savingsRate}% Savings Rate</span>
               </div>
             </div>
-            
-            <div className="relative h-40 flex items-end justify-between px-2 pb-2">
-              {Array.from({ length: 12 }).map((_, i) => (
-                <motion.div 
-                  key={i}
-                  initial={{ height: 0 }}
-                  animate={{ height: `${20 + (i * i * 0.75)}%` }}
-                  transition={{ delay: i * 0.05 }}
-                  className="w-6 sm:w-10 bg-gradient-to-t from-yellow-500/10 to-yellow-500/40 rounded-t-lg relative group"
-                >
-                  <div className="absolute -top-6 left-1/2 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity bg-yellow-500 text-black text-[8px] font-black px-1.5 py-0.5 rounded uppercase">
-                    Yr {i + 1}
-                  </div>
-                </motion.div>
-              ))}
-              <div className="absolute inset-0 border-b border-white/10" />
-            </div>
-            
-            <div className="mt-6 grid grid-cols-3 gap-3">
+
+            {financials.monthlyBreakdown.length === 0 ? (
+              <div className="h-44 flex items-center justify-center rounded-2xl border border-white/5 bg-white/[0.02] text-xs text-textMuted text-center px-4">
+                No cashflow history logged yet. Record Income, Expenses, Assets, or Investments to visualize real monthly flows.
+              </div>
+            ) : (
+              <div className="h-48 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={financials.monthlyBreakdown} margin={{ top: 6, right: 8, left: -12, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <XAxis dataKey="label" stroke="#71717a" fontSize={10} tickLine={false} />
+                    <YAxis stroke="#71717a" fontSize={10} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#121216',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        borderRadius: '12px',
+                        fontSize: '11px',
+                        color: '#fff',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '10px' }} />
+                    <Bar dataKey="income" name="Income (₹)" fill="#10b981" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="invested" name="Invested/Assets (₹)" fill="#eab308" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="expense" name="Expenses (₹)" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+
+            <div className="mt-5 grid grid-cols-3 gap-3">
               <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-center">
-                <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">Horizon</div>
-                <div className="text-sm font-mono text-textMain font-bold">15 Years</div>
+                <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">Liquid Cashflow</div>
+                <div className="text-sm font-mono text-emerald-400 font-bold">₹{financials.cashReserve.toLocaleString()}</div>
               </div>
               <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-center">
                 <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">Mastery Multiplier</div>
                 <div className="text-sm font-mono text-textMain font-bold">x{multiplier}</div>
               </div>
               <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-center">
-                <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">Projected Net</div>
+                <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">15Y @ 12% Proj</div>
                 <div className="text-sm font-mono text-yellow-500 font-bold">
-                  ₹{Math.round(Math.max(100000, financials.netWorth * 4.2)).toLocaleString()}
+                  ₹{Math.round(financials.netWorth * Math.pow(1.12, 15)).toLocaleString()}
                 </div>
               </div>
             </div>

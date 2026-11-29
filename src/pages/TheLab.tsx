@@ -10,6 +10,9 @@ import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabaseClient';
 import { generateBioMissions, isApiKeyConfigured } from '../lib/aiService';
+import { getLocalDateString, getPreviousLocalDateString } from '../lib/utils';
+import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
+import { ResponsiveContainer, ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
 // ─── TYPES ─────────────────────────────────────────────────────────────
 export type BioCategory = 'workout' | 'hydration' | 'sleep' | 'mass' | 'nutrition' | 'protocol';
@@ -37,68 +40,130 @@ const CATEGORY_CONFIG: Record<BioCategory, { label: string; color: string; bg: s
   protocol:  { label: 'Bio Protocol',       color: '#ef4444', bg: 'bg-red-500/10',     border: 'border-red-500/20',     text: 'text-red-400',     icon: Timer },
 };
 
-const DEFAULT_BIO_ENTRIES: BioLedgerEntry[] = [
-  { id: 'b-1', title: 'Strength Training: Heavy Hypertrophy & Core', category: 'workout', value: 60, unit: 'mins', notes: 'Compound lifts, progressive overload, mobility cool-down', date: '2026-10-14', xpAwarded: 45 },
-  { id: 'b-2', title: 'Daily Electrolyte Fluid Baseline', category: 'hydration', value: 3.5, unit: 'L', notes: 'Filtered water + trace mineral salts throughout work blocks', date: '2026-10-14', xpAwarded: 25 },
-  { id: 'b-3', title: 'Deep Circadian Rest & REM Sleep', category: 'sleep', value: 7.8, unit: 'hrs', notes: 'Pitch black, 19°C cool room, 0 screen time 45m before bed', date: '2026-10-14', xpAwarded: 35 },
-  { id: 'b-4', title: 'Fasted Morning Weigh-In', category: 'mass', value: 74.8, unit: 'kg', notes: 'Baseline stable, target range maintained', date: '2026-10-13', xpAwarded: 20 },
-  { id: 'b-5', title: 'Clean Macronutrient & Protein Fuel', category: 'nutrition', value: 165, unit: 'g protein', notes: 'Target protein met with whole food sources', date: '2026-10-13', xpAwarded: 30 },
-  { id: 'b-6', title: 'Cold Shock & Endorphin Protocol', category: 'protocol', value: 3, unit: 'mins', notes: '3-minute cold exposure for norepinephrine release', date: '2026-10-12', xpAwarded: 50 },
-];
+const LEGACY_BIO_SEED_IDS = new Set(['b-1', 'b-2', 'b-3', 'b-4', 'b-5', 'b-6']);
+
+function normalizeBioCategory(cat: string): BioCategory {
+  if (cat === 'weight') return 'mass';
+  if (cat === 'water') return 'hydration';
+  if (cat === 'workout' || cat === 'hydration' || cat === 'sleep' || cat === 'mass' || cat === 'nutrition' || cat === 'protocol') {
+    return cat;
+  }
+  return 'protocol';
+}
 
 export function TheLab() {
-  const { state, addXp, updateProfile } = useProgression();
+  const { state, addXp, updateProfile, appendExecutionLog } = useProgression();
   const { xp, level, archetype, goals, displayName } = state;
   const uid = displayName || 'operator';
 
-  const now = new Date();
-  const todayDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const todayDateStr = getLocalDateString();
 
-  // ── 1. Health Ledger State (Real Data Persistence) ───────────────────
+  // ── 1. Health Ledger State (Zero Dummy Data — Real Persistence) ─────
   const ledgerStorageKey = `quantum_health_ledger_${uid}`;
-  const [entries, setEntries] = useState<BioLedgerEntry[]>(() => {
+  const readLedgerEntries = (): BioLedgerEntry[] => {
     const saved = localStorage.getItem(ledgerStorageKey);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((e: any) => !(LEGACY_BIO_SEED_IDS.has(e.id) && String(e.date || '').startsWith('2026-10-')))
+            .map((e: any) => ({ ...e, category: normalizeBioCategory(e.category) }));
+        }
       } catch {}
     }
-    return DEFAULT_BIO_ENTRIES;
-  });
+    return [];
+  };
+
+  const [entries, setEntries] = useState<BioLedgerEntry[]>(readLedgerEntries);
 
   useEffect(() => {
     localStorage.setItem(ledgerStorageKey, JSON.stringify(entries));
+    window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: entries }));
   }, [entries, ledgerStorageKey]);
+
+  const loadCarriedWeight = (ledgerList: BioLedgerEntry[]): number => {
+    const ledgerWeight = ledgerList.find(e => e.category === 'mass' && Number(e.value) > 0);
+    if (ledgerWeight) return Number(ledgerWeight.value);
+    try {
+      const prefix = `quantum_pulse_bio_${uid}_`;
+      const dates: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(prefix)) dates.push(k.slice(prefix.length));
+      }
+      dates.sort((a, b) => b.localeCompare(a));
+      for (const d of dates) {
+        const parsed = JSON.parse(localStorage.getItem(`${prefix}${d}`) || '{}');
+        if (Number(parsed.weightKg) > 0) return Number(parsed.weightKg);
+      }
+    } catch {}
+    return 0;
+  };
 
   // ── 2. Bio Metrics State (Synced with Command Deck & Supabase) ─────────
   const bioStorageKey = `quantum_pulse_bio_${uid}_${todayDateStr}`;
-  const [bioStats, setBioStats] = useState({
-    weightKg: 74.8,
-    waterLiters: 3.5,
-    sleepHours: 7.8,
-  });
-
-  useEffect(() => {
-    const saved = localStorage.getItem(bioStorageKey);
+  const [bioStats, setBioStats] = useState(() => {
+    const saved =
+      localStorage.getItem(bioStorageKey) ||
+      localStorage.getItem(`quantum_pulse_bio_default_${todayDateStr}`);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        setBioStats({
-          weightKg: parsed.weightKg ?? 74.8,
-          waterLiters: parsed.waterLiters ?? 3.5,
-          sleepHours: parsed.sleepHours ?? 7.8,
-        });
+        return {
+          weightKg: Number(parsed.weightKg) || loadCarriedWeight(entries),
+          waterLiters: Number(parsed.waterLiters) || 0,
+          sleepHours: Number(parsed.sleepHours) || 0,
+        };
       } catch {}
     }
-  }, [bioStorageKey]);
+    return {
+      weightKg: loadCarriedWeight(entries),
+      waterLiters: 0,
+      sleepHours: 0,
+    };
+  });
+
+  useEffect(() => {
+    const syncFromExternalBio = (e?: any) => {
+      if (e?.detail) {
+        setBioStats(prev => ({
+          weightKg: e.detail.weightKg !== undefined ? Number(e.detail.weightKg) : prev.weightKg,
+          waterLiters: e.detail.waterLiters !== undefined ? Number(e.detail.waterLiters) : prev.waterLiters,
+          sleepHours: e.detail.sleepHours !== undefined ? Number(e.detail.sleepHours) : prev.sleepHours,
+        }));
+      } else {
+        const saved = localStorage.getItem(bioStorageKey);
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            setBioStats({
+              weightKg: Number(parsed.weightKg) || 0,
+              waterLiters: Number(parsed.waterLiters) || 0,
+              sleepHours: Number(parsed.sleepHours) || 0,
+            });
+          } catch {}
+        }
+      }
+    };
+    const syncFromLedger = () => {
+      setEntries(readLedgerEntries());
+    };
+    window.addEventListener('quantum_bio_updated', syncFromExternalBio);
+    window.addEventListener('quantum_health_ledger_updated', syncFromLedger);
+    return () => {
+      window.removeEventListener('quantum_bio_updated', syncFromExternalBio);
+      window.removeEventListener('quantum_health_ledger_updated', syncFromLedger);
+    };
+  }, [bioStorageKey, ledgerStorageKey]);
 
   const updateSyncedBio = (updated: Partial<typeof bioStats>) => {
     setBioStats(prev => {
       const next = { ...prev, ...updated };
       localStorage.setItem(bioStorageKey, JSON.stringify(next));
+      localStorage.setItem(`quantum_pulse_bio_default_${todayDateStr}`, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: next }));
 
-      // Sync to Supabase daily_biometrics
       if (supabase) {
         const client = supabase;
         client.auth.getSession().then(async ({ data: { session } }) => {
@@ -148,55 +213,69 @@ export function TheLab() {
 
   useEffect(() => {
     localStorage.setItem(missionsKey, JSON.stringify(protocols));
-    if (supabase) {
-      const client = supabase;
-      client.auth.getSession().then(async ({ data: { session } }) => {
-        if (session?.user) {
-          try {
-            await updateProfile({
-              settings: {
-                ...state.settings,
-                bioMissions: protocols
-              }
-            });
-          } catch (err) {
-            console.warn('Profile protocol sync warning:', err);
-          }
-        }
-      });
-    }
   }, [protocols, missionsKey]);
 
-  // ── 4. Dynamically Computed Analytics ───────────────────────────────
+  const persistProtocolsToProfile = async (nextProtocols: BioMission[]) => {
+    localStorage.setItem(missionsKey, JSON.stringify(nextProtocols));
+    try {
+      await updateProfile({
+        settings: {
+          bioMissions: nextProtocols
+        }
+      });
+    } catch (err) {
+      console.warn('Profile protocol sync warning:', err);
+    }
+  };
+
+  const weightGoalKg = Number(
+    state.settings?.weightGoal ||
+    localStorage.getItem(`quantum_weight_goal_${uid}`) ||
+    localStorage.getItem('quantum_weight_goal_default') ||
+    0
+  );
+
+  // ── 4. Dynamically Computed Real Analytics (Zero Fake Floor) ──────────
   const metrics = useMemo(() => {
     let workoutCount = 0;
     let workoutTotalMins = 0;
-    let totalWaterLogged = 0;
+    let todayWorkoutMins = 0;
     let latestSleep = bioStats.sleepHours;
     let latestWeight = bioStats.weightKg;
 
     entries.forEach(e => {
-      if (e.category === 'workout') {
+      if (e.category === 'workout' || e.category === 'protocol') {
         workoutCount++;
-        workoutTotalMins += Number(e.value) || 0;
-      } else if (e.category === 'hydration' && e.date === todayDateStr) {
-        totalWaterLogged += Number(e.value) || 0;
-      } else if (e.category === 'sleep' && e.date === todayDateStr) {
-        latestSleep = Number(e.value) || latestSleep;
-      } else if (e.category === 'mass') {
-        latestWeight = Number(e.value) || latestWeight;
+        const m = Number(e.value) || 0;
+        workoutTotalMins += m;
+        if (e.date === todayDateStr) todayWorkoutMins += m;
+      } else if (e.category === 'sleep' && e.date === todayDateStr && Number(e.value) > 0) {
+        latestSleep = Math.max(latestSleep, Number(e.value));
+      } else if (e.category === 'mass' && Number(e.value) > 0 && latestWeight <= 0) {
+        latestWeight = Number(e.value);
       }
     });
 
-    const effectiveWater = Math.max(bioStats.waterLiters, totalWaterLogged);
+    const effectiveWater = Number(bioStats.waterLiters) || 0;
+    const waterGoalL = latestWeight > 0 ? Math.max(2.5, Number((latestWeight * 0.035).toFixed(1))) : 3.0;
 
-    // Dynamic Bio-Readiness Score (0 - 100)
-    let readiness = 50;
-    if (effectiveWater >= 3.0) readiness += 25;
-    else readiness += Math.round((effectiveWater / 3.0) * 25);
-
-    if (latestSleep >= 7.0 && latestSleep <= 9.0) readiness += 25;
-    else if (latestSleep > 0) readiness += Math.min(20, Math.round((latestSleep / 7.0) * 20));
+    // Genuine Dynamic Bio-Readiness Score (0 - 100, starts at 0)
+    let readiness = 0;
+    if (effectiveWater > 0) {
+      readiness += Math.min(30, Math.round((effectiveWater / waterGoalL) * 30));
+    }
+    if (latestSleep >= 7.0 && latestSleep <= 9.5) {
+      readiness += 30;
+    } else if (latestSleep > 0) {
+      readiness += Math.min(26, Math.round((latestSleep / 7.0) * 26));
+    }
+    if (todayWorkoutMins > 0) {
+      readiness += Math.min(20, Math.round((todayWorkoutMins / 30) * 20));
+    }
+    const completedProtocols = protocols.filter(p => p.completed).length;
+    if (protocols.length > 0 && completedProtocols > 0) {
+      readiness += Math.round((completedProtocols / protocols.length) * 20);
+    }
 
     // Category breakdown counts
     const categoryCounts: Record<BioCategory, number> = {
@@ -214,15 +293,67 @@ export function TheLab() {
     });
 
     return {
-      readiness: Math.min(100, Math.max(30, readiness)),
+      readiness: Math.min(100, Math.max(0, readiness)),
       workoutCount,
       workoutTotalMins,
-      waterLiters: Number(effectiveWater.toFixed(1)),
+      waterLiters: Number(effectiveWater.toFixed(2)),
+      waterGoalL,
       sleepHours: Number(latestSleep.toFixed(1)),
       weightKg: Number(latestWeight.toFixed(1)),
       categoryCounts,
     };
-  }, [entries, bioStats, todayDateStr]);
+  }, [entries, bioStats, protocols, todayDateStr]);
+
+  const [trendTab, setTrendTab] = useState<'recovery' | 'conditioning' | 'mass'>('recovery');
+
+  // ── 4B. Real 14-Day Multi-Series Bio-Trend Dataset ────────────────────
+  const bioTrend14Days = useMemo(() => {
+    const days: { label: string; date: string; water: number; sleep: number; conditioning: number; weight: number | null }[] = [];
+    let lastWeight: number | null = null;
+
+    for (let i = 13; i >= 0; i--) {
+      const dStr = getPreviousLocalDateString(new Date(), i);
+      const dt = new Date(`${dStr}T12:00:00`);
+      const label = i === 0 ? 'Today' : dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+      let water = 0;
+      let sleep = 0;
+      let conditioning = 0;
+      let dayWeight: number | null = null;
+
+      try {
+        const raw =
+          localStorage.getItem(`quantum_pulse_bio_${uid}_${dStr}`) ||
+          (i === 0 ? localStorage.getItem(`quantum_pulse_bio_default_${dStr}`) : null);
+        if (raw) {
+          const p = JSON.parse(raw);
+          water = Number(p.waterLiters) || 0;
+          sleep = Number(p.sleepHours) || 0;
+          if (Number(p.weightKg) > 0) dayWeight = Number(p.weightKg);
+        }
+      } catch {}
+
+      entries.forEach(e => {
+        if (e.date !== dStr) return;
+        const val = Number(e.value) || 0;
+        if (e.category === 'workout' || e.category === 'protocol') conditioning += val;
+        else if (e.category === 'hydration' && water === 0) water += val;
+        else if (e.category === 'sleep' && val > sleep) sleep = val;
+        else if (e.category === 'mass' && val > 0) dayWeight = val;
+      });
+
+      if (dayWeight !== null && dayWeight > 0) lastWeight = dayWeight;
+      days.push({
+        label,
+        date: dStr,
+        water: Number(water.toFixed(2)),
+        sleep: Number(sleep.toFixed(1)),
+        conditioning: Math.round(conditioning),
+        weight: dayWeight ?? lastWeight,
+      });
+    }
+    return days;
+  }, [entries, uid, bioStats]);
 
   // ── 5. Modal & Form State ───────────────────────────────────────────
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -277,13 +408,23 @@ export function TheLab() {
 
     setEntries(prev => [newEntry, ...prev]);
 
-    // Update synced bio state if applicable
+    // Update synced bio state if applicable & auto-check matching habits
     if (mCategory === 'hydration') {
-      updateSyncedBio({ waterLiters: Number((bioStats.waterLiters + val).toFixed(1)) });
+      const nextW = Number((bioStats.waterLiters + val).toFixed(1));
+      updateSyncedBio({ waterLiters: nextW });
+      if (nextW >= metrics.waterGoalL) {
+        syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
+      }
     } else if (mCategory === 'mass') {
       updateSyncedBio({ weightKg: val });
     } else if (mCategory === 'sleep') {
       updateSyncedBio({ sleepHours: val });
+      if (val >= 6.5) {
+        syncHabitFromExternal(uid, /sleep|circadian|rest/i, todayDateStr);
+      }
+    } else if (mCategory === 'workout' || mCategory === 'protocol') {
+      syncHabitFromExternal(uid, /workout|strength|mobility|gym|run|pushup|cardio|movement/i, todayDateStr, 'Health');
+      await incrementMatchingTargetMilestone('Health', /gym|workout|session|training/i, 1, state.settings, updateProfile, `ms_health_${todayDateStr}`);
     }
 
     // Award Health XP directly
@@ -302,11 +443,27 @@ export function TheLab() {
     toast.success('Log entry removed from Health Ledger');
   };
 
-  // Quick hydration shortcut
+  // Quick hydration shortcut (synced with anti-farm hydration lock & habit auto-sync)
   const handleQuickWaterAdd = async (liters: number) => {
-    audio.playSuccess();
-    const nextWater = Number((bioStats.waterLiters + liters).toFixed(1));
+    const prevWater = bioStats.waterLiters;
+    const nextWater = Math.min(8, Number((prevWater + liters).toFixed(2)));
     updateSyncedBio({ waterLiters: nextWater });
+
+    let xpToAward = 0;
+    try {
+      const locksKey = `quantum_pulse_xplocks_${uid}`;
+      const locks = JSON.parse(localStorage.getItem(locksKey) || '{}');
+      const tier = Math.floor(nextWater);
+      const prevTier = Math.floor(prevWater);
+      if (tier > prevTier && tier <= 4) {
+        const lockKey = `bio_water_${tier}L_${todayDateStr}`;
+        if (!locks[lockKey]) {
+          locks[lockKey] = true;
+          localStorage.setItem(locksKey, JSON.stringify(locks));
+          xpToAward = 10;
+        }
+      }
+    } catch {}
 
     const newEntry: BioLedgerEntry = {
       id: `b-h-${Date.now()}`,
@@ -316,12 +473,22 @@ export function TheLab() {
       unit: 'L',
       notes: 'Quick logged via Health Lab fluid button',
       date: todayDateStr,
-      xpAwarded: 15,
+      xpAwarded: xpToAward,
     };
     setEntries(prev => [newEntry, ...prev]);
 
-    await addXp('Health', `Hydration logged (+${liters}L)`, 15);
-    toast.success(`💧 +${liters}L Water logged! +15 Health XP`);
+    if (nextWater >= metrics.waterGoalL) {
+      syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
+    }
+
+    if (xpToAward > 0) {
+      audio.playSuccess();
+      const earned = await addXp('Health', `Hydration logged (+${liters}L)`, xpToAward);
+      toast.success(`💧 +${liters}L Water logged (${nextWater}L)! +${earned} Health XP`);
+    } else {
+      audio.playClick();
+      toast.success(`💧 +${liters}L Water logged (${nextWater}L today)`);
+    }
   };
 
   // Add / Edit / Delete Protocol Modal State
@@ -357,21 +524,24 @@ export function TheLab() {
     setProtocolModalOpen(true);
   };
 
-  const handleDeleteProtocol = (id: string, e: React.MouseEvent) => {
+  const handleDeleteProtocol = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     audio.playClick();
-    setProtocols(prev => prev.filter(p => p.id !== id));
+    const next = protocols.filter(p => p.id !== id);
+    setProtocols(next);
+    await persistProtocolsToProfile(next);
     toast.success('Protocol removed.');
   };
 
-  const handleSaveProtocol = () => {
+  const handleSaveProtocol = async () => {
     if (!protocolForm.title.trim()) {
       toast.error('Protocol title required.');
       return;
     }
     audio.playSuccess();
+    let next: BioMission[];
     if (editingProtocol) {
-      setProtocols(prev => prev.map(p => p.id === editingProtocol.id ? { ...p, ...protocolForm, title: protocolForm.title.trim() } : p));
+      next = protocols.map(p => p.id === editingProtocol.id ? { ...p, ...protocolForm, title: protocolForm.title.trim() } : p);
       toast.success('Protocol updated.');
     } else {
       const newProtocol: BioMission = {
@@ -382,9 +552,11 @@ export function TheLab() {
         difficulty: protocolForm.difficulty,
         completed: false,
       };
-      setProtocols(prev => [newProtocol, ...prev]);
+      next = [newProtocol, ...protocols];
       toast.success('New health protocol created!');
     }
+    setProtocols(next);
+    await persistProtocolsToProfile(next);
     setProtocolModalOpen(false);
   };
 
@@ -395,28 +567,56 @@ export function TheLab() {
 
     if (mission.completed) {
       audio.playClick();
-      setProtocols(prev => prev.map(p => p.id === id ? { ...p, completed: false } : p));
+      const next = protocols.map(p => p.id === id ? { ...p, completed: false } : p);
+      setProtocols(next);
+      await persistProtocolsToProfile(next);
       toast.success('Protocol marked pending.');
       return;
     }
 
     audio.playSuccess();
-    setProtocols(prev => prev.map(p => p.id === id ? { ...p, completed: true, lastCompletedDate: todayDateStr } : p));
+    const next = protocols.map(p => p.id === id ? { ...p, completed: true, lastCompletedDate: todayDateStr } : p);
+    setProtocols(next);
+    await persistProtocolsToProfile(next);
 
-    // Also record it into the ledger
+    const parsedMins = parseFloat(mission.time) || 15;
+    const earned = await addXp('Health', `Lab: ${mission.title}`, mission.xp);
+
+    // Record into Health Ledger & Execution History
     const newEntry: BioLedgerEntry = {
       id: `b-p-${Date.now()}`,
       title: mission.title,
       category: 'protocol',
-      value: parseFloat(mission.time) || 15,
+      value: parsedMins,
       unit: 'mins',
       notes: `Mastered ${mission.difficulty} protocol`,
       date: todayDateStr,
-      xpAwarded: mission.xp,
+      xpAwarded: earned,
     };
     setEntries(prev => [newEntry, ...prev]);
 
-    const earned = await addXp('Health', `Lab: ${mission.title}`, mission.xp);
+    await appendExecutionLog({
+      id: `lab-bp-${Date.now()}`,
+      task_id: mission.id,
+      title: `Health Lab: ${mission.title}`,
+      pillar: 'Health',
+      scheduled_start: '00:00',
+      scheduled_end: '00:15',
+      scheduled_duration: parsedMins,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent: parsedMins,
+      status: 'completed',
+      reason: 'Mastered in Health Lab',
+      xp_base: mission.xp,
+      xp_max_assigned: mission.xp,
+      xp_earned: earned,
+      date: todayDateStr
+    });
+
+    syncHabitFromExternal(uid, /workout|strength|mobility|gym|run|pushup|cardio|movement/i, todayDateStr, 'Health');
+    await incrementMatchingTargetMilestone('Health', /gym|workout|session|training/i, 1, state.settings, updateProfile, `ms_health_${todayDateStr}`);
+
     toast.success(`⚡ Protocol Mastered! +${earned} Health XP`);
   };
 
@@ -447,6 +647,7 @@ export function TheLab() {
       }));
 
       setProtocols(parsed);
+      await persistProtocolsToProfile(parsed);
       toast.success('Bespoke AI Bio-Missions Calibrated!');
       audio.playSuccess();
     } catch (e: any) {
@@ -554,8 +755,8 @@ export function TheLab() {
             </div>
             <div className="space-y-2">
               <div className="flex items-baseline justify-between">
-                <p className="text-2xl font-black text-textMain">{metrics.waterLiters} / 3.5L</p>
-                <span className="text-xs font-bold text-cyan-400">{Math.round((metrics.waterLiters / 3.5) * 100)}%</span>
+                <p className="text-2xl font-black text-textMain">{metrics.waterLiters} / {metrics.waterGoalL}L</p>
+                <span className="text-xs font-bold text-cyan-400">{Math.round((metrics.waterLiters / metrics.waterGoalL) * 100)}%</span>
               </div>
               <div className="flex gap-1.5 pt-1">
                 <button
@@ -593,8 +794,10 @@ export function TheLab() {
             </div>
             <div className="space-y-2">
               <div className="flex items-baseline justify-between">
-                <p className="text-2xl font-black text-textMain">{metrics.sleepHours} hrs</p>
-                <span className="text-xs font-bold text-purple-400">{metrics.sleepHours >= 7.5 ? 'Optimal Rest' : 'Needs Sleep'}</span>
+                <p className="text-2xl font-black text-textMain">{metrics.sleepHours > 0 ? `${metrics.sleepHours} hrs` : 'Unlogged'}</p>
+                <span className="text-xs font-bold text-purple-400">
+                  {metrics.sleepHours >= 7.0 ? 'Optimal Rest' : metrics.sleepHours > 0 ? 'Needs Sleep' : 'Not Logged'}
+                </span>
               </div>
               <div className="flex gap-2">
                 <button
@@ -630,7 +833,14 @@ export function TheLab() {
                 <Scale size={20} />
               </div>
               <div>
-                <h3 className="text-xs font-black text-textMain uppercase tracking-wider">Body Mass: {metrics.weightKg} kg</h3>
+                <h3 className="text-xs font-black text-textMain uppercase tracking-wider">
+                  Body Mass: {metrics.weightKg > 0 ? `${metrics.weightKg} kg` : 'Unlogged'}
+                  {weightGoalKg > 0 && (
+                    <span className="ml-2 text-primary font-bold">
+                      (Target: {weightGoalKg} kg)
+                    </span>
+                  )}
+                </h3>
                 <p className="text-[10px] text-textMuted">Cumulative conditioning: {metrics.workoutTotalMins} mins across {metrics.workoutCount} sessions</p>
               </div>
             </div>
@@ -638,7 +848,8 @@ export function TheLab() {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => {
-                  const next = Number((metrics.weightKg - 0.2).toFixed(1));
+                  const base = metrics.weightKg > 0 ? metrics.weightKg : 70.0;
+                  const next = Math.max(30, Number((base - 0.2).toFixed(1)));
                   updateSyncedBio({ weightKg: next });
                   audio.playClick();
                 }}
@@ -648,7 +859,8 @@ export function TheLab() {
               </button>
               <button
                 onClick={() => {
-                  const next = Number((metrics.weightKg + 0.2).toFixed(1));
+                  const base = metrics.weightKg > 0 ? metrics.weightKg : 70.0;
+                  const next = Number((base + 0.2).toFixed(1));
                   updateSyncedBio({ weightKg: next });
                   audio.playClick();
                 }}
@@ -658,6 +870,72 @@ export function TheLab() {
               </button>
             </div>
           </motion.div>
+        </div>
+      </div>
+
+      {/* ─── ROW 1.5: 14-DAY REAL MULTI-SERIES BIO-TREND CHART ─── */}
+      <div className="glass-panel p-6 rounded-3xl border border-white/10 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-black uppercase tracking-wider text-textMain flex items-center gap-2">
+              <BarChart3 size={16} className="text-cyan-400" />
+              <span>14-Day Real Bio-Trend Telemetry</span>
+            </h3>
+            <p className="text-[10px] text-textMuted uppercase tracking-wider">Live daily Hydration, Sleep, Conditioning & Mass trajectory</p>
+          </div>
+          <div className="flex items-center gap-1.5 bg-black/40 p-1 rounded-xl border border-white/10">
+            {([
+              { id: 'recovery', label: 'Sleep & Water' },
+              { id: 'conditioning', label: 'Conditioning (m)' },
+              { id: 'mass', label: 'Mass (kg)' },
+            ] as const).map(t => (
+              <button
+                key={t.id}
+                onClick={() => {
+                  audio.playClick();
+                  setTrendTab(t.id);
+                }}
+                className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                  trendTab === t.id
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    : 'text-textMuted hover:text-white'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="h-56 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={bioTrend14Days} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+              <XAxis dataKey="label" stroke="#71717a" fontSize={10} tickLine={false} />
+              <YAxis stroke="#71717a" fontSize={10} tickLine={false} domain={trendTab === 'mass' ? ['auto', 'auto'] : [0, 'auto']} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#121216',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '12px',
+                  fontSize: '11px',
+                  color: '#fff',
+                }}
+              />
+              {trendTab === 'recovery' && (
+                <>
+                  <Bar dataKey="water" name="Hydration (L)" fill="#06b6d4" radius={[4, 4, 0, 0]} barSize={14} />
+                  <Line type="monotone" dataKey="sleep" name="Sleep (hrs)" stroke="#a855f7" strokeWidth={2.5} dot={{ r: 3 }} />
+                </>
+              )}
+              {trendTab === 'conditioning' && (
+                <Bar dataKey="conditioning" name="Conditioning (mins)" fill="#10b981" radius={[4, 4, 0, 0]} barSize={18} />
+              )}
+              {trendTab === 'mass' && (
+                <Line type="monotone" dataKey="weight" name="Mass (kg)" stroke="#3b82f6" strokeWidth={2.5} dot={{ r: 3 }} connectNulls />
+              )}
+            </ComposedChart>
+          </ResponsiveContainer>
         </div>
       </div>
 

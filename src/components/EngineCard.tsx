@@ -6,7 +6,8 @@ import { notifier } from '../lib/notifications';
 import { supabase } from '../lib/supabaseClient';
 import { useProgression } from '../hooks/useProgression';
 import { Skeleton } from './Skeleton';
-import { cn } from '../lib/utils';
+import { cn, getLocalDateString, calculateScheduledDurationMins, computeProportionalTaskXp, getScheduledBlockEndTimestamp } from '../lib/utils';
+import { syncHabitFromExternal } from '../lib/autoSync';
 import toast from 'react-hot-toast';
 
 
@@ -39,7 +40,7 @@ export const SCHEDULE: Task[] = [
 ];
 
 function getTodayString() {
-  return new Date().toISOString().split('T')[0];
+  return getLocalDateString();
 }
 
 function parseTime(timeStr?: any): Date {
@@ -77,19 +78,8 @@ export function isTimeInRange(now: Date, startStr?: string, endStr?: string): bo
   return currentMinutes >= startMinutes && currentMinutes <= endMinutes;
 }
 
-export function calculateScheduledDuration(startStr?: string, endStr?: string): number {
-  if (!startStr || !endStr) return 45;
-  const [sH, sM] = startStr.split(':').map(Number);
-  const [eH, eM] = endStr.split(':').map(Number);
-  if (isNaN(sH) || isNaN(eH)) return 45;
-
-  const startMinutes = sH * 60 + (isNaN(sM) ? 0 : sM);
-  let endMinutes = eH * 60 + (isNaN(eM) ? 0 : eM);
-
-  if (endMinutes <= startMinutes) {
-    endMinutes += 1440; // spans past midnight
-  }
-  return Math.max(1, endMinutes - startMinutes);
+export function calculateScheduledDuration(startStr?: string, endStr?: string, fallbackDurationMins: number = 45): number {
+  return calculateScheduledDurationMins(startStr, endStr, fallbackDurationMins);
 }
 
 export function hasTaskEnded(now: Date, startStr?: string, endStr?: string): boolean {
@@ -195,7 +185,7 @@ export function getTimeGreeting(): { text: string; icon: string; phase: string }
 }
 
 export function EngineCard() {
-  const { state: progressionState, updateProfile, claimTimetableTaskXp } = useProgression();
+  const { state: progressionState, updateProfile, claimTimetableTaskXp, appendExecutionLog } = useProgression();
   const [currentTime, setCurrentTime] = useState(new Date());
   const [activeTask, setActiveTask] = useState<Task | null>(null);
 
@@ -433,19 +423,53 @@ export function EngineCard() {
         }
       }
 
-      // Restore active session with background reconciliation
+      // Restore active session with overnight & previous-day reconciliation
       const activeSessionKey = `quantum_active_session_${uid}`;
       const savedSessionStr = localStorage.getItem(activeSessionKey);
       if (savedSessionStr) {
         try {
           const savedSession = JSON.parse(savedSessionStr);
-          if (savedSession.date === todayStr) {
+          const sessionStartDate = savedSession.date;
+          const currentTasks = schedule.length > 0
+            ? schedule
+            : getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable);
+          const matchingTask = currentTasks.find(t =>
+            String(t.id) === String(savedSession.taskId) ||
+            (t.title && savedSession.taskTitle && t.title.trim().toLowerCase() === savedSession.taskTitle.trim().toLowerCase())
+          );
+          const tStart = (matchingTask as any)?.start || (matchingTask as any)?.timeStart || savedSession.start;
+          const tEnd = (matchingTask as any)?.end || (matchingTask as any)?.timeEnd || savedSession.end;
+
+          const isOvernight = tStart && tEnd && (() => {
+            const [sH, sM] = tStart.split(':').map(Number);
+            const [eH, eM] = tEnd.split(':').map(Number);
+            return (eH * 60 + eM) <= (sH * 60 + sM);
+          })();
+
+          // Check if yesterday's overnight session is STILL running this morning before end time
+          const nowDate = new Date();
+          const stillActiveOvernight = sessionStartDate !== todayStr && isOvernight && !hasTaskEnded(nowDate, tStart, tEnd) &&
+            (Date.now() - new Date(savedSession.startTime).getTime()) < 18 * 3600 * 1000;
+
+          if (sessionStartDate === todayStr || stillActiveOvernight) {
             setIsSessionActive(true);
             setSessionStartTime(savedSession.startTime);
             setSessionTaskId(savedSession.taskId);
             setSessionTaskTitle(savedSession.taskTitle || '');
             const elapsed = Math.floor((Date.now() - new Date(savedSession.startTime).getTime()) / 1000);
             setElapsedSeconds(elapsed > 0 ? elapsed : 0);
+          } else if (savedSession.startTime) {
+            // Yesterday's session (e.g. Sleep Protocol triggered last night!) ended before morning -> auto-reconcile instead of erasing!
+            const schedDur = calculateScheduledDuration(tStart, tEnd, Number((matchingTask as any)?.duration_minutes || 60));
+            const blockEndMs = getScheduledBlockEndTimestamp(savedSession.startTime, tStart, tEnd, schedDur);
+            const effEndMs = Math.min(Date.now(), blockEndMs);
+            const realElapsed = Math.max(60, Math.min(schedDur * 60, Math.floor((effEndMs - new Date(savedSession.startTime).getTime()) / 1000)));
+            await autoCompletePreviousTaskRef.current(
+              savedSession.taskId,
+              savedSession.startTime,
+              realElapsed,
+              savedSession
+            );
           } else {
             localStorage.removeItem(activeSessionKey);
           }
@@ -458,20 +482,161 @@ export function EngineCard() {
     loadExecutions().finally(() => setLoading(false));
   }, []);
 
-  const autoCompletePreviousTask = async (prevTaskId: string | number, prevSessionStartTime: string, prevElapsedSeconds: number) => {
-    const foundTask = schedule.find(t => 
+  const syncCompletionArtifacts = async (
+    task: Task,
+    activeUid: string,
+    logDateStr: string,
+    todayStr: string,
+    durationSpent: number,
+    xpAwardedForLog: number,
+    setExecutedIdsOnToday: boolean
+  ) => {
+    // If this was a Sleep / Circadian Recovery protocol, sync sleep hours into Bio-Telemetry & Health Ledger
+    if (/sleep|circadian|nap|rest protocol|pre-sleep/i.test(task.title || '') && durationSpent >= 30) {
+      try {
+        const loggedHours = Math.min(12, Math.max(0.5, Number((durationSpent / 60).toFixed(1))));
+        const bioDisplayUid = progressionState?.displayName || 'operator';
+        const bioKey = `quantum_pulse_bio_${bioDisplayUid}_${todayStr}`;
+        const existingBioRaw = localStorage.getItem(bioKey);
+        const existingBio = existingBioRaw ? JSON.parse(existingBioRaw) : {};
+        const nextBio = {
+          weightKg: existingBio.weightKg ?? 0,
+          waterLiters: existingBio.waterLiters ?? 0,
+          sleepHours: loggedHours,
+          dailyWin: existingBio.dailyWin || '',
+          tomorrowPriority: existingBio.tomorrowPriority || ''
+        };
+        localStorage.setItem(bioKey, JSON.stringify(nextBio));
+        localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(nextBio));
+
+        const ledgerKey = `quantum_health_ledger_${bioDisplayUid}`;
+        const existingLedger = JSON.parse(localStorage.getItem(ledgerKey) || '[]');
+        const sleepLog = {
+          id: `b-sleep-${Date.now()}`,
+          title: `${task.title} (${(task as any).start || ''}–${(task as any).end || ''})`,
+          category: 'sleep',
+          value: loggedHours,
+          unit: 'hrs',
+          notes: 'Auto-synced from Engine Sleep Protocol',
+          date: todayStr,
+          xpAwarded: xpAwardedForLog,
+        };
+        const nextLedger = [sleepLog, ...(Array.isArray(existingLedger) ? existingLedger : [])];
+        localStorage.setItem(ledgerKey, JSON.stringify(nextLedger));
+
+        const pendingSleepPayload = {
+          date: todayStr,
+          taskTitle: task.title,
+          detectedHours: loggedHours,
+          wakeTimeIso: new Date().toISOString(),
+          confirmed: false,
+        };
+        localStorage.setItem(`quantum_pending_sleep_confirm_${bioDisplayUid}`, JSON.stringify(pendingSleepPayload));
+        localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(pendingSleepPayload));
+
+        window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+        window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: nextLedger }));
+        window.dispatchEvent(new CustomEvent('quantum_sleep_confirm_needed', { detail: pendingSleepPayload }));
+        syncHabitFromExternal(bioDisplayUid, /sleep|circadian|rest/i, todayStr);
+      } catch {}
+    } else if ((task as any).pillar === 'Health' && durationSpent >= 15) {
+      syncHabitFromExternal(
+        progressionState?.displayName || 'operator',
+        /workout|strength|mobility|gym|run|pushup|cardio|movement/i,
+        logDateStr,
+        'Health'
+      );
+    }
+
+    const storageKey = `quantum_exec_${activeUid}_${logDateStr}`;
+    let baseExecIds: Array<string | number> = [];
+    if (logDateStr === todayStr) {
+      baseExecIds = executedTaskIds;
+    } else {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) baseExecIds = JSON.parse(raw);
+      } catch {}
+    }
+    const updated = Array.from(new Set([...(Array.isArray(baseExecIds) ? baseExecIds : []), task.id]));
+    if (setExecutedIdsOnToday && logDateStr === todayStr) {
+      setExecutedTaskIds(updated);
+    }
+
+    localStorage.setItem(storageKey, JSON.stringify(updated));
+    localStorage.setItem(`quantum_exec_${logDateStr}`, JSON.stringify(updated));
+    localStorage.setItem(`quantum_exec_default_${logDateStr}`, JSON.stringify(updated));
+
+    // Also sync to quantum_daily_completions_* used by useTimetable & CommandDeck
+    try {
+      const compKey = `quantum_daily_completions_${activeUid}_${logDateStr}`;
+      const existingCompStr = localStorage.getItem(compKey);
+      let compList: any[] = [];
+      if (existingCompStr) {
+        try { compList = JSON.parse(existingCompStr); } catch {}
+      }
+      const stringId = String(task.id);
+      const existingIdx = compList.findIndex(c => String(c.task_id) === stringId);
+      const compObj = {
+        id: `comp-${stringId}-${Date.now()}`,
+        task_id: stringId,
+        date: logDateStr,
+        completed: true,
+        completed_at: new Date().toISOString()
+      };
+      if (existingIdx >= 0) {
+        compList[existingIdx] = compObj;
+      } else {
+        compList.push(compObj);
+      }
+      localStorage.setItem(compKey, JSON.stringify(compList));
+      localStorage.setItem(`quantum_daily_completions_${logDateStr}`, JSON.stringify(compList));
+      localStorage.setItem(`quantum_daily_completions_default_${logDateStr}`, JSON.stringify(compList));
+
+      // Also sync to timeline completions
+      const timelineKey = `quantum_pulse_timeline_completions_${activeUid}`;
+      const existingTimeline = localStorage.getItem(timelineKey);
+      let timelineMap: Record<string, string[]> = {};
+      if (existingTimeline) {
+        try { timelineMap = JSON.parse(existingTimeline); } catch {}
+      }
+      const curDates = timelineMap[stringId] || timelineMap[`tb-${stringId}`] || [];
+      const updatedDates = Array.from(new Set([...curDates, logDateStr]));
+      timelineMap[stringId] = updatedDates;
+      timelineMap[`tb-${stringId}`] = updatedDates;
+      localStorage.setItem(timelineKey, JSON.stringify(timelineMap));
+      localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
+    } catch (e) {}
+
+    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
+  };
+
+  const autoCompletePreviousTask = async (
+    prevTaskId: string | number,
+    prevSessionStartTime: string,
+    prevElapsedSeconds: number,
+    savedSessionMeta?: any
+  ) => {
+    const activeSchedule = schedule.length > 0
+      ? schedule
+      : getStoredTimetableTasks(userId || 'default', progressionState?.displayName, progressionState?.settings?.timetable);
+    const foundTask = activeSchedule.find(t => 
       String(t.id) === String(prevTaskId) ||
-      (t.title && sessionTaskTitleRef.current && t.title.trim().toLowerCase() === sessionTaskTitleRef.current.trim().toLowerCase())
+      (t.title && (savedSessionMeta?.taskTitle || sessionTaskTitleRef.current) &&
+        t.title.trim().toLowerCase() === (savedSessionMeta?.taskTitle || sessionTaskTitleRef.current).trim().toLowerCase())
     );
 
     const prevTask: Task = foundTask || ({
       id: prevTaskId as any,
-      title: sessionTaskTitleRef.current || 'Previous Task',
-      start: '00:00',
-      end: '00:00',
-      task_target: 'Medium',
-      pillar: 'Mind'
+      title: savedSessionMeta?.taskTitle || sessionTaskTitleRef.current || 'Previous Task',
+      start: savedSessionMeta?.start || '22:00',
+      end: savedSessionMeta?.end || '06:00',
+      task_target: savedSessionMeta?.task_target || 'High',
+      pillar: savedSessionMeta?.pillar || (/sleep|rest|nap|recovery|health|gym/i.test(savedSessionMeta?.taskTitle || '') ? 'Health' : 'Mind')
     } as any);
+
+    const logDateStr = savedSessionMeta?.date || getTodayString();
 
     let maxAssignedXp = 60;
     const tTarget = (prevTask as any).task_target;
@@ -481,29 +646,28 @@ export function EngineCard() {
 
     const tStart = (prevTask as any).start || (prevTask as any).timeStart;
     const tEnd = (prevTask as any).end || (prevTask as any).timeEnd;
-    const scheduledDuration = calculateScheduledDuration(tStart, tEnd);
-    const durationSpent = Math.max(1, Math.round(prevElapsedSeconds / 60));
+    const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((prevTask as any).duration_minutes || (prevTask as any).duration || 45));
+    const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(prevElapsedSeconds / 60)));
 
-    // Performance-based calculation strictly capped at maxAssignedXp
-    const perfRatio = Math.min(1.0, Math.max(0.1, durationSpent / scheduledDuration));
-    const baseEarnedXp = Math.round(maxAssignedXp * perfRatio);
-
-    const todayDow = new Date().getDay();
+    const sessionDateObj = savedSessionMeta?.startTime ? new Date(savedSessionMeta.startTime) : new Date();
+    const todayDow = sessionDateObj.getDay();
     const isWknd = todayDow === 0 || todayDow === 6;
-    let weekendBonus = 0;
-    let claimInputXp = baseEarnedXp;
-    if (isWknd && followWeekendTimetable) {
-      weekendBonus = baseEarnedXp;
-      claimInputXp = baseEarnedXp * 2;
-    }
+    const xpCalc = computeProportionalTaskXp(
+      maxAssignedXp,
+      durationSpent,
+      scheduledDuration,
+      isWknd && followWeekendTimetable
+    );
+    const { baseEarnedXp, weekendBonus, totalXp: claimInputXp, pct: timePct } = xpCalc;
 
     audio.playSuccess();
 
-    const { awarded, xpEarned, breakdown } = await claimTimetableTaskXp(
+    const { awarded, xpEarned } = await claimTimetableTaskXp(
       String(prevTask.id),
       (prevTask as any).pillar || 'Mind',
       `Routine Task: ${prevTask.title}`,
-      claimInputXp
+      claimInputXp,
+      logDateStr
     );
 
     const todayStr = getTodayString();
@@ -514,12 +678,11 @@ export function EngineCard() {
     }
 
     if (awarded) {
-      const parts = [`Base Task: ${baseEarnedXp}/${maxAssignedXp} XP`];
+      const parts = [`Time: ${durationSpent}/${scheduledDuration}m (${timePct}%)`, `Base: ${baseEarnedXp}/${maxAssignedXp} XP`];
       if (weekendBonus > 0) parts.push(`Weekend 2x: +${weekendBonus} XP`);
-      if (breakdown?.streakBonus > 0) parts.push(`Streak: +${breakdown.streakBonus} XP`);
 
       import('react-hot-toast').then(({ default: toast }) => {
-        toast.success(`🎉 Protocol Complete! +${xpEarned} XP Total\n${parts.join(' | ')}`, {
+        toast.success(`🎉 ${prevTask.title} Complete! +${xpEarned} XP (${parts.join(' | ')})`, {
           duration: 6000,
         });
       });
@@ -543,74 +706,19 @@ export function EngineCard() {
       ended_at: new Date().toISOString(),
       duration_spent: durationSpent,
       status: 'completed',
-      reason: 'Auto-completed on schedule transition',
+      reason: logDateStr !== todayStr ? 'Reconciled overnight / previous day session' : 'Auto-completed on schedule transition',
       xp_base: baseEarnedXp,
       xp_max_assigned: maxAssignedXp,
       xp_earned: awarded ? xpEarned : 0,
-      date: todayStr
+      date: logDateStr
     };
 
-    const currentLogs = progressionState?.settings?.execution_logs || [];
-    await updateProfile({
-      settings: {
-        ...(progressionState?.settings || {}),
-        execution_logs: [...currentLogs, logEntry]
-      }
-    });
-
-    const updated = [...executedTaskIds, prevTask.id];
-    setExecutedTaskIds(updated);
-
-    const storageKey = `quantum_exec_${activeUid}_${todayStr}`;
-    localStorage.setItem(storageKey, JSON.stringify(updated));
-    localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(updated));
-
-    // Also sync to quantum_daily_completions_* used by useTimetable & CommandDeck
-    try {
-      const compKey = `quantum_daily_completions_${activeUid}_${todayStr}`;
-      const existingCompStr = localStorage.getItem(compKey);
-      let compList: any[] = [];
-      if (existingCompStr) {
-        try { compList = JSON.parse(existingCompStr); } catch {}
-      }
-      const stringId = String(prevTask.id);
-      const existingIdx = compList.findIndex(c => String(c.task_id) === stringId);
-      const compObj = {
-        id: `comp-${stringId}-${Date.now()}`,
-        task_id: stringId,
-        date: todayStr,
-        completed: true,
-        completed_at: new Date().toISOString()
-      };
-      if (existingIdx >= 0) {
-        compList[existingIdx] = compObj;
-      } else {
-        compList.push(compObj);
-      }
-      localStorage.setItem(compKey, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
-
-      // Also sync to timeline completions
-      const timelineKey = `quantum_pulse_timeline_completions_${activeUid}`;
-      const existingTimeline = localStorage.getItem(timelineKey);
-      let timelineMap: Record<string, string[]> = {};
-      if (existingTimeline) {
-        try { timelineMap = JSON.parse(existingTimeline); } catch {}
-      }
-      const curDates = timelineMap[stringId] || timelineMap[`tb-${stringId}`] || [];
-      const updatedDates = Array.from(new Set([...curDates, todayStr]));
-      timelineMap[stringId] = updatedDates;
-      timelineMap[`tb-${stringId}`] = updatedDates;
-      localStorage.setItem(timelineKey, JSON.stringify(timelineMap));
-      localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
-    } catch (e) {}
-
-    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    await appendExecutionLog(logEntry);
+    await syncCompletionArtifacts(prevTask, activeUid, logDateStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
 
     const activeSessionKey = `quantum_active_session_${activeUid}`;
     localStorage.removeItem(activeSessionKey);
+    localStorage.removeItem(`quantum_active_session_default`);
 
     setIsSessionActive(false);
     setSessionStartTime(null);
@@ -621,7 +729,7 @@ export function EngineCard() {
     if (supabase && activeUid !== 'default') {
       const payload: any = {
         task_id: String(prevTask.id),
-        date_string: todayStr,
+        date_string: logDateStr,
         user_id: activeUid
       };
       await supabase.from('executions').insert([payload]);
@@ -629,7 +737,7 @@ export function EngineCard() {
       try {
         await supabase.from('daily_completions').insert([{
           user_id: activeUid,
-          date: todayStr,
+          date: logDateStr,
           task_id: String(prevTask.id),
           completed: true,
           completed_at: new Date().toISOString()
@@ -678,12 +786,12 @@ export function EngineCard() {
       // Find active task
       const hasSpecificDayTasks = schedule.some(t => {
         const d = (t as any).dayOfWeek !== undefined ? (t as any).dayOfWeek : (t as any).day_of_week;
-        return d !== undefined && d !== null;
+        return d !== undefined && d !== null && d !== -1;
       });
 
       const current = schedule.find(t => {
         const tDow = (t as any).dayOfWeek !== undefined ? (t as any).dayOfWeek : (t as any).day_of_week;
-        if (hasSpecificDayTasks && tDow !== undefined && tDow !== null && tDow !== todayDow) {
+        if (hasSpecificDayTasks && tDow !== undefined && tDow !== null && tDow !== -1 && tDow !== todayDow) {
           return false;
         }
 
@@ -714,7 +822,7 @@ export function EngineCard() {
           } else {
             const previousTasks = schedule.filter(t => {
                const tDow = (t as any).dayOfWeek !== undefined ? (t as any).dayOfWeek : (t as any).day_of_week;
-               if (tDow !== undefined && tDow !== todayDow) return false;
+               if (tDow !== undefined && tDow !== null && tDow !== -1 && tDow !== todayDow) return false;
 
                const tS = (t as any).start || (t as any).timeStart;
                const tE = (t as any).end || (t as any).timeEnd;
@@ -731,7 +839,7 @@ export function EngineCard() {
         } else {
           const previousTasks = schedule.filter(t => {
                const tDow = (t as any).dayOfWeek !== undefined ? (t as any).dayOfWeek : (t as any).day_of_week;
-               if (tDow !== undefined && tDow !== todayDow) return false;
+               if (tDow !== undefined && tDow !== null && tDow !== -1 && tDow !== todayDow) return false;
 
                const tS = (t as any).start || (t as any).timeStart;
                const tE = (t as any).end || (t as any).timeEnd;
@@ -744,7 +852,7 @@ export function EngineCard() {
 
     }, 1000);
     return () => clearInterval(timer);
-  }, [executedTaskIds, schedule, followWeekendTimetable]);
+  }, [executedTaskIds, schedule, followWeekendTimetable, energyMode]);
 
   const settingsFollow = progressionState?.settings?.followWeekendTimetable;
   useEffect(() => {
@@ -768,32 +876,52 @@ export function EngineCard() {
 
     try {
       const savedSession = JSON.parse(savedSessionStr);
-      if (savedSession.date !== todayStr) {
-        localStorage.removeItem(activeSessionKey);
-        return;
-      }
+      const sessionStartDate = savedSession.date;
 
-      const matchingTask = schedule.find(t =>
+      const activeSchedule = schedule.length > 0
+        ? schedule
+        : getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable);
+      const matchingTask = activeSchedule.find(t =>
         String(t.id) === String(savedSession.taskId) ||
         (t.title && savedSession.taskTitle && t.title.trim().toLowerCase() === savedSession.taskTitle.trim().toLowerCase())
       );
 
-      const tStartStr = (matchingTask as any)?.start || (matchingTask as any)?.timeStart;
-      const tEndStr = (matchingTask as any)?.end || (matchingTask as any)?.timeEnd;
+      const tStartStr = (matchingTask as any)?.start || (matchingTask as any)?.timeStart || savedSession.start;
+      const tEndStr = (matchingTask as any)?.end || (matchingTask as any)?.timeEnd || savedSession.end;
       const now = new Date();
 
-      if (tEndStr && hasTaskEnded(now, tStartStr, tEndStr)) {
-        console.log("[EngineCard] Active session ended in background. Auto-completing:", savedSession.taskTitle);
-        const schedDur = calculateScheduledDuration(tStartStr, tEndStr);
-        const cappedElapsedSeconds = Math.max(60, schedDur * 60);
+      const isOvernight = tStartStr && tEndStr && (() => {
+        const [sH, sM] = tStartStr.split(':').map(Number);
+        const [eH, eM] = tEndStr.split(':').map(Number);
+        return (eH * 60 + eM) <= (sH * 60 + sM);
+      })();
 
-        await autoCompletePreviousTaskRef.current(savedSession.taskId, savedSession.startTime, cappedElapsedSeconds);
+      const hasEndedSession = sessionStartDate !== todayStr
+        ? (!isOvernight || hasTaskEnded(now, tStartStr, tEndStr) || (savedSession.startTime ? (Date.now() - new Date(savedSession.startTime).getTime()) >= 18 * 3600 * 1000 : true))
+        : Boolean(tEndStr && hasTaskEnded(now, tStartStr, tEndStr));
+
+      if (hasEndedSession && savedSession.startTime) {
+        console.log("[EngineCard] Active session ended in background. Auto-completing:", savedSession.taskTitle);
+        const schedDur = calculateScheduledDuration(tStartStr, tEndStr, Number((matchingTask as any)?.duration_minutes || 60));
+        const blockEndMs = getScheduledBlockEndTimestamp(savedSession.startTime, tStartStr, tEndStr, schedDur);
+        const effEndMs = Math.min(Date.now(), blockEndMs);
+        const rawElapsed = Math.floor((effEndMs - new Date(savedSession.startTime).getTime()) / 1000);
+        const cappedElapsedSeconds = Math.max(60, Math.min(schedDur * 60, rawElapsed));
+
+        await autoCompletePreviousTaskRef.current(
+          savedSession.taskId,
+          savedSession.startTime,
+          cappedElapsedSeconds,
+          savedSession
+        );
         
         notifier.send(
           "Protocol Completed (Background)",
-          `Task '${savedSession.taskTitle || 'Scheduled Task'}' completed at ${tEndStr}. Next protocol ready!`,
+          `Task '${savedSession.taskTitle || 'Scheduled Task'}' completed at ${tEndStr || 'end'}. Next protocol ready!`,
           { tag: 'background-complete', playSound: true, vibrate: true }
         );
+      } else if (sessionStartDate !== todayStr && !savedSession.startTime) {
+        localStorage.removeItem(activeSessionKey);
       }
     } catch (e) {
       console.error("Failed to reconcile active session", e);
@@ -936,6 +1064,10 @@ export function EngineCard() {
     localStorage.setItem(activeSessionKey, JSON.stringify({
       taskId: activeTask.id,
       taskTitle: activeTask.title,
+      start: (activeTask as any).start || (activeTask as any).timeStart,
+      end: (activeTask as any).end || (activeTask as any).timeEnd,
+      pillar: (activeTask as any).pillar,
+      task_target: (activeTask as any).task_target,
       startTime: startIso,
       date: getTodayString()
     }));
@@ -958,30 +1090,23 @@ export function EngineCard() {
     // Calculate duration in minutes
     const tStart = (activeTask as any).start || (activeTask as any).timeStart;
     const tEnd = (activeTask as any).end || (activeTask as any).timeEnd;
-    const scheduledDuration = calculateScheduledDuration(tStart, tEnd);
-    const durationSpent = Math.max(1, Math.round(elapsedSeconds / 60));
+    const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((activeTask as any).duration_minutes || (activeTask as any).duration || 45));
+    const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
 
-    // Performance-based calculation strictly capped at maxAssignedXp
-    const perfRatio = Math.min(1.0, Math.max(0.1, durationSpent / scheduledDuration));
-    let baseEarnedXp = Math.round(maxAssignedXp * perfRatio);
-    if (endStatus === 'left_midway') {
-      baseEarnedXp = Math.max(10, Math.min(maxAssignedXp, baseEarnedXp));
-    }
-
-    // Weekend 2x points
     const todayDow = new Date().getDay();
     const isWknd = todayDow === 0 || todayDow === 6;
-    let weekendBonus = 0;
-    let claimInputXp = baseEarnedXp;
-    if (isWknd && followWeekendTimetable) {
-      weekendBonus = baseEarnedXp;
-      claimInputXp = baseEarnedXp * 2;
-    }
+    const xpCalc = computeProportionalTaskXp(
+      maxAssignedXp,
+      durationSpent,
+      scheduledDuration,
+      isWknd && followWeekendTimetable
+    );
+    const { baseEarnedXp, weekendBonus, totalXp: claimInputXp, pct: timePct } = xpCalc;
 
     audio.playSuccess();
 
-    // 2. Claim Timetable XP with detailed breakdown
-    const { awarded, xpEarned, breakdown } = await claimTimetableTaskXp(
+    // 2. Claim Timetable XP (Proportional Base Task + optional Weekend 2x)
+    const { awarded, xpEarned } = await claimTimetableTaskXp(
       String(activeTask.id),
       (activeTask as any).pillar || 'Mind',
       `Routine Task: ${activeTask.title}`,
@@ -998,9 +1123,8 @@ export function EngineCard() {
     }
 
     if (awarded) {
-      const parts = [`Base Task: ${baseEarnedXp}/${maxAssignedXp} XP`];
+      const parts = [`Time: ${durationSpent}/${scheduledDuration}m (${timePct}%)`, `Base: ${baseEarnedXp}/${maxAssignedXp} XP`];
       if (weekendBonus > 0) parts.push(`Weekend 2x: +${weekendBonus} XP`);
-      if (breakdown?.streakBonus > 0) parts.push(`Streak: +${breakdown.streakBonus} XP`);
 
       import('react-hot-toast').then(({ default: toast }) => {
         toast.success(`🎉 Protocol Complete! +${xpEarned} XP Total\n${parts.join(' | ')}`, {
@@ -1015,7 +1139,7 @@ export function EngineCard() {
       );
     }
 
-    // 3. Log detailed session to profiles settings
+    // 3. Log detailed session safely without overwriting settings
     const logEntry = {
       id: Math.random().toString(36).substring(2),
       task_id: String(activeTask.id),
@@ -1035,67 +1159,8 @@ export function EngineCard() {
       date: todayStr
     };
 
-    const currentLogs = progressionState?.settings?.execution_logs || [];
-    await updateProfile({
-      settings: {
-        ...(progressionState?.settings || {}),
-        execution_logs: [...currentLogs, logEntry]
-      }
-    });
-
-    const updated = [...executedTaskIds, activeTask.id];
-    console.log("[EngineCard] Saving executed task ID:", activeTask.id, "to updated list:", updated);
-    setExecutedTaskIds(updated);
-
-    // Scoped storage
-    const storageKey = `quantum_exec_${activeUid}_${todayStr}`;
-    console.log("[EngineCard] Writing to local storage under key:", storageKey, "value:", updated);
-    localStorage.setItem(storageKey, JSON.stringify(updated));
-    localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(updated));
-
-    // Also sync to quantum_daily_completions_* used by useTimetable & CommandDeck
-    try {
-      const compKey = `quantum_daily_completions_${activeUid}_${todayStr}`;
-      const existingCompStr = localStorage.getItem(compKey);
-      let compList: any[] = [];
-      if (existingCompStr) {
-        try { compList = JSON.parse(existingCompStr); } catch {}
-      }
-      const stringId = String(activeTask.id);
-      const existingIdx = compList.findIndex(c => String(c.task_id) === stringId);
-      const compObj = {
-        id: `comp-${stringId}-${Date.now()}`,
-        task_id: stringId,
-        date: todayStr,
-        completed: true,
-        completed_at: new Date().toISOString()
-      };
-      if (existingIdx >= 0) {
-        compList[existingIdx] = compObj;
-      } else {
-        compList.push(compObj);
-      }
-      localStorage.setItem(compKey, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
-
-      // Also sync to timeline completions
-      const timelineKey = `quantum_pulse_timeline_completions_${activeUid}`;
-      const existingTimeline = localStorage.getItem(timelineKey);
-      let timelineMap: Record<string, string[]> = {};
-      if (existingTimeline) {
-        try { timelineMap = JSON.parse(existingTimeline); } catch {}
-      }
-      const curDates = timelineMap[stringId] || timelineMap[`tb-${stringId}`] || [];
-      const updatedDates = Array.from(new Set([...curDates, todayStr]));
-      timelineMap[stringId] = updatedDates;
-      timelineMap[`tb-${stringId}`] = updatedDates;
-      localStorage.setItem(timelineKey, JSON.stringify(timelineMap));
-      localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
-    } catch (e) {}
-
-    window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+    await appendExecutionLog(logEntry);
+    await syncCompletionArtifacts(activeTask, activeUid, todayStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
 
     // Clear active session
     const activeSessionKey = `quantum_active_session_${activeUid}`;
@@ -1197,7 +1262,7 @@ export function EngineCard() {
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().split('T')[0];
+    const yesterdayStr = getLocalDateString(yesterday);
 
     const skippedYesterday = skips.some(s => s.date === yesterdayStr);
     if (skippedYesterday) {
@@ -1282,22 +1347,15 @@ export function EngineCard() {
 
   const tStart = activeTask ? ((activeTask as any).start || (activeTask as any).timeStart) : '00:00';
   const tEnd = activeTask ? ((activeTask as any).end || (activeTask as any).timeEnd) : '00:00';
-  let scheduledDuration = 30;
-  if (activeTask) {
-    try {
-      const startMs = parseTime(tStart).getTime();
-      const endMs = parseTime(tEnd).getTime();
-      scheduledDuration = Math.max(1, Math.round((endMs - startMs) / 60000));
-    } catch (e) {}
-  }
-  const durationSpent = Math.max(1, Math.round(elapsedSeconds / 60));
+  const scheduledDuration = activeTask ? calculateScheduledDuration(tStart, tEnd, Number((activeTask as any).duration_minutes || (activeTask as any).duration || 45)) : 30;
+  const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
 
   const nextTask = (() => {
     const now = currentTime;
     const todayDow = now.getDay();
     const todayTasks = schedule.filter(t => {
       const tDow = (t as any).dayOfWeek !== undefined ? (t as any).dayOfWeek : (t as any).day_of_week;
-      return tDow === undefined || tDow === todayDow;
+      return tDow === undefined || tDow === null || tDow === -1 || tDow === todayDow;
     });
     if (todayTasks.length === 0) return null;
     const sorted = [...todayTasks].sort((a, b) => {
@@ -1317,21 +1375,21 @@ export function EngineCard() {
       ? `Next Sequence: ${nextTask.title} at ${nextTask.start || (nextTask as any).timeStart}`
       : 'Awaiting next sequence...';
   
-  let baseXp = 30;
+  let baseXp = 60;
   if (activeTask) {
     const tTarget = (activeTask as any).task_target;
     if (tTarget === 'High') baseXp = 100;
     else if (tTarget === 'Medium') baseXp = 60;
     else if (tTarget === 'Low') baseXp = 40;
   }
-  
-  let projectedXp = baseXp;
-  if (endStatus === 'left_midway') {
-    projectedXp = Math.max(10, Math.min(baseXp, Math.round((durationSpent / scheduledDuration) * baseXp)));
-  }
+
+  const nowDowForPreview = new Date().getDay();
+  const isWkndForPreview = (nowDowForPreview === 0 || nowDowForPreview === 6) && followWeekendTimetable;
+  const xpPreview = computeProportionalTaskXp(baseXp, durationSpent, scheduledDuration, isWkndForPreview);
+  const projectedXp = xpPreview.totalXp;
 
   return (
-    <div className={`h-full p-4 md:p-6 flex flex-col relative overflow-hidden transition-all duration-500 ${activeTask && !isCompleted ? 'animate-[pulse_3s_cubic-bezier(0.4,0,0.6,1)_infinite]' : ''}`}>
+    <div className="h-full p-4 md:p-6 flex flex-col relative overflow-hidden transition-all duration-500">
 
       {/* Decorative Icon */}
       <div className="absolute top-0 right-0 p-4 md:p-8 opacity-5 pointer-events-none">
@@ -1726,7 +1784,9 @@ export function EngineCard() {
                   </div>
                   <div className="h-px bg-border my-2" />
                   <div className="flex justify-between text-xs items-center">
-                    <span className="font-bold text-textMuted uppercase text-[10px]">Projected XP:</span>
+                    <span className="font-bold text-textMuted uppercase text-[10px]">
+                      Projected XP ({xpPreview.pct}% of {scheduledDuration}m):
+                    </span>
                     <span className="font-black text-primary text-sm font-mono">+{projectedXp} XP</span>
                   </div>
                 </div>

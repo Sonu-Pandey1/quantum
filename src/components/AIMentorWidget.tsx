@@ -13,6 +13,7 @@ import {
   getBareMinimumProtocol, 
   type MentorStateTelemetry 
 } from '../lib/mentorEngine';
+import { getLocalDateString } from '../lib/utils';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 
@@ -79,7 +80,7 @@ export function AIMentorWidget({
 
   // Unified completions scanning all app keys (EngineCard, CommandDeck, TimetableHub)
   const [allCompletions, setAllCompletions] = useState<string[]>(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalDateString();
     const set = new Set<string>();
     completions.forEach((c: any) => {
       if (c?.completed !== false && (c?.task_id || c?.id)) set.add(String(c.task_id || c.id));
@@ -112,7 +113,7 @@ export function AIMentorWidget({
 
   useEffect(() => {
     const refreshCompletions = () => {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalDateString();
       const set = new Set<string>();
       completions.forEach((c: any) => {
         if (c?.completed !== false && (c?.task_id || c?.id)) set.add(String(c.task_id || c.id));
@@ -213,10 +214,10 @@ export function AIMentorWidget({
   const BottleneckIcon = pillarIcons[telemetry.pillarDiagnostic.bottleneck.pillar] || Brain;
 
   return (
-    <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0c0f18]/90 via-[#0a0a0e]/95 to-[#120e18]/90 border border-white/10 p-6 md:p-7 shadow-2xl backdrop-blur-2xl">
+    <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0c0f18]/95 via-[#0a0a0e] to-[#120e18]/95 border border-white/10 p-5 md:p-7 shadow-2xl md:backdrop-blur-2xl">
       {/* Background ambient lighting */}
-      <div className="absolute -top-24 -right-24 w-80 h-80 bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-24 -left-24 w-80 h-80 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="hidden md:block absolute -top-24 -right-24 w-80 h-80 bg-primary/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="hidden md:block absolute -bottom-24 -left-24 w-80 h-80 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
 
       {/* Header bar */}
       <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">

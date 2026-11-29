@@ -76,7 +76,7 @@ export function Header({
   };
 
   return (
-    <header className="h-[72px] md:h-20 bg-[#0a0a0c]/40 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-[90] sticky top-0 border-b border-white/5">
+    <header className="shrink-0 h-[72px] md:h-20 bg-[#0a0a0c]/85 md:bg-[#0a0a0c]/40 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-[90] sticky top-0 border-b border-white/5">
       <div
         className="flex items-center space-x-2 md:space-x-3 cursor-pointer group"
         onClick={() => {

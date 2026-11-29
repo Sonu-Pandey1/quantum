@@ -100,7 +100,7 @@ function ViewLoader() {
 
 function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfolioMode, isAdmin }: any) {
   return (
-    <div className="flex h-screen w-full bg-background overflow-hidden font-sans text-textMain selection:bg-primary/30 relative">
+    <div className="flex h-[100dvh] w-full bg-background overflow-hidden font-sans text-textMain selection:bg-primary/30 relative">
       <ParticleBackground />
       <LevelUpModal />
       <AICommandBar />
@@ -113,7 +113,7 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
         isAdmin={isAdmin}
       />
 
-      <main className="flex-1 flex flex-col h-full relative z-0 md:ml-[88px] pb-[80px] md:pb-0 overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col h-full relative z-0 md:ml-[88px] pb-[88px] md:pb-0 overflow-hidden">
         <Header 
           hideVow={currentView !== 'dashboard'} 
           onNavigateToRank={() => setCurrentView('rank')} 
@@ -125,22 +125,22 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
           {currentView === 'dashboard' ? (
             <motion.div 
               key="dashboard"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 flex flex-col h-full overflow-hidden"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
               <CommandDeck onNavigate={(view: string) => setCurrentView(view === 'logic' || view === 'dojo' ? 'practice' : view)} />
             </motion.div>
           ) : currentView === 'bento' ? (
             <motion.div 
               key="bento"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 flex flex-col h-full overflow-hidden"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
               <BentoGrid 
                 onNavigateToLogic={() => setCurrentView('practice')} 
@@ -151,132 +151,132 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
           ) : currentView === 'practice' ? (
             <motion.div 
               key="practice"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
               <PracticeHub onBack={() => setCurrentView('dashboard')} />
             </motion.div>
           ) : currentView === 'ai_counsel' ? (
             <motion.div 
               key="ai_counsel"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <AiCounsel />
             </motion.div>
           ) : currentView === 'control_room' ? (
             <motion.div 
               key="control_room"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <ControlRoom />
             </motion.div>
           ) : currentView === 'analytics' ? (
             <motion.div 
               key="analytics"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <AnalyticsMatrix />
             </motion.div>
           ) : currentView === 'engagement' ? (
             <motion.div 
               key="engagement"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <EngagementHub onNavigateToRank={() => setCurrentView('rank')} />
             </motion.div>
           ) : currentView === 'vault' ? (
             <motion.div 
               key="vault"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <Vault />
             </motion.div>
           ) : currentView === 'lab' ? (
             <motion.div 
               key="lab"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <TheLab />
             </motion.div>
           ) : currentView === 'rank' ? (
             <motion.div 
               key="rank"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent overflow-y-auto"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 overflow-y-auto bg-transparent"
             >
               <RankAndRewards />
             </motion.div>
           ) : currentView === 'thoughts' ? (
             <motion.div 
               key="thoughts"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent overflow-y-auto"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 overflow-y-auto bg-transparent"
             >
               <DailyThoughtsPage onBack={() => setCurrentView('dashboard')} />
             </motion.div>
           ) : currentView === 'videos' || currentView === 'reels' ? (
             <motion.div 
               key="videos"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <MotivationalVideosPage onBack={() => setCurrentView('dashboard')} />
             </motion.div>
           ) : currentView === 'targets' ? (
             <motion.div 
               key="targets"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <TargetsHub onBack={() => setCurrentView('dashboard')} />
             </motion.div>
           ) : (
             <motion.div 
               key="strategic_control"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.3 }}
-              className="flex-1 h-full overflow-hidden bg-transparent"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent"
             >
               <StrategicControl />
             </motion.div>
@@ -351,10 +351,15 @@ function AppContainer() {
           'command_deck': 'dashboard',
           'vault': 'vault',
           'pulse': 'vault',
+          'lab': 'lab',
+          'health_lab': 'lab',
+          'the_lab': 'lab',
+          'analytics': 'analytics',
           'engagement': 'engagement',
           'rank': 'rank',
           'ascension': 'rank',
           'ai_counsel': 'ai_counsel',
+          'counsel': 'ai_counsel',
           'thoughts': 'thoughts',
           'videos': 'videos',
           'reels': 'videos',

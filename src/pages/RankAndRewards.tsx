@@ -319,15 +319,15 @@ export function RankAndRewards() {
               <TrendingUp size={14} className="text-emerald-400" />
               <span>Calibrated Buffs</span>
             </div>
-            <p className="text-[10px] text-textMuted leading-relaxed">Dynamic temporal and identity multipliers that stack with base rewards:</p>
+            <p className="text-[10px] text-textMuted leading-relaxed">Clean, transparent rewards with zero artificial XP inflation:</p>
             <div className="space-y-2 text-[10px]">
               <div className="flex justify-between items-start gap-2 border-b border-white/5 pb-1.5">
                 <span className="font-bold text-textMain">⚡ Weekend Overdrive</span>
-                <span className="text-amber-400 font-extrabold shrink-0 bg-amber-500/10 px-1.5 py-0.5 rounded text-[9px]">2.0x MULTIPLIER</span>
+                <span className="text-amber-400 font-extrabold shrink-0 bg-amber-500/10 px-1.5 py-0.5 rounded text-[9px]">2.0x WEEKEND TT</span>
               </div>
               <div className="flex justify-between items-start gap-2 border-b border-white/5 pb-1.5">
-                <span className="font-bold text-textMain">🔥 Streak Momentum</span>
-                <span className="text-primary font-extrabold shrink-0 bg-primary/10 px-1.5 py-0.5 rounded text-[9px]">1.5x MULTIPLIER (3+ days)</span>
+                <span className="font-bold text-textMain">🔥 Daily Streak Rule</span>
+                <span className="text-primary font-extrabold shrink-0 bg-primary/10 px-1.5 py-0.5 rounded text-[9px]">50%+ DAILY TARGET</span>
               </div>
               <div className="flex justify-between items-start gap-2">
                 <span className="font-bold text-textMain">🎯 Daily Bonus Pacing</span>

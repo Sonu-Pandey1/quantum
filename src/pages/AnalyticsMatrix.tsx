@@ -4,13 +4,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart,
 import { Target, Activity, Flame, ShieldAlert, Zap } from 'lucide-react';
 import { useProgression } from '../hooks/useProgression';
 import { AIPillarDiagnostic } from '../components/AIPillarDiagnostic';
-
-function toDateStr(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
+import { getLocalDateString } from '../lib/utils';
 
 function addDays(d: Date, n: number): Date {
   const next = new Date(d);
@@ -22,67 +16,68 @@ export function AnalyticsMatrix() {
   const { state } = useProgression();
   const uid = state.displayName || 'operator';
   const today = new Date();
-  const todayStr = toDateStr(today);
+  const todayStr = getLocalDateString(today);
 
-  // Live Current Mass from bio-telemetry or fallback
+  // Live Current Mass from bio-telemetry or health ledger (0 if unlogged — no fake defaults)
   const currentMass = useMemo(() => {
-    const saved = localStorage.getItem(`quantum_pulse_bio_${uid}_${todayStr}`);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed.weightKg) return parsed.weightKg;
-      } catch {}
-    }
-    const defaultBio = localStorage.getItem('qp_bio_history');
-    if (defaultBio) {
-      try {
-        const parsed = JSON.parse(defaultBio);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed[parsed.length - 1].weightKg || 75.0;
+    try {
+      const ledgerRaw = localStorage.getItem(`quantum_health_ledger_${uid}`);
+      if (ledgerRaw) {
+        const parsed = JSON.parse(ledgerRaw);
+        if (Array.isArray(parsed)) {
+          const w = parsed.find((e: any) => (e.category === 'mass' || e.category === 'weight') && Number(e.value) > 0);
+          if (w) return Number(w.value);
         }
-      } catch {}
-    }
-    return 75.0;
+      }
+      const prefix = `quantum_pulse_bio_${uid}_`;
+      const dates: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(prefix)) dates.push(k.slice(prefix.length));
+      }
+      dates.sort((a, b) => b.localeCompare(a));
+      for (const d of dates) {
+        const parsed = JSON.parse(localStorage.getItem(`${prefix}${d}`) || '{}');
+        if (Number(parsed.weightKg) > 0) return Number(parsed.weightKg);
+      }
+    } catch {}
+    return 0;
   }, [uid, todayStr]);
 
-  // Live 7-day Weight Trend
+  // Real 7-day Weight Trend (carries last known real weight; zero fabricated slopes)
   const weightData = useMemo(() => {
     const data: { day: string; weight: number }[] = [];
-    const baseWeight = currentMass;
+    let lastKnown = currentMass;
 
     for (let i = 6; i >= 0; i--) {
       const d = addDays(today, -i);
-      const dStr = toDateStr(d);
+      const dStr = getLocalDateString(d);
       const dayLabel = i === 0 ? 'Today' : d.toLocaleDateString(undefined, { weekday: 'short' });
 
-      let w = baseWeight + (i * 0.15); // gentle baseline trend
       const saved = localStorage.getItem(`quantum_pulse_bio_${uid}_${dStr}`);
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          if (parsed.weightKg) w = parsed.weightKg;
+          if (Number(parsed.weightKg) > 0) lastKnown = Number(parsed.weightKg);
         } catch {}
       }
-      data.push({ day: dayLabel, weight: Number(w.toFixed(1)) });
+      data.push({ day: dayLabel, weight: Number(lastKnown.toFixed(1)) });
     }
     return data;
   }, [uid, currentMass]);
 
-  // Live 7-day Execution Velocity Score
+  // Real 7-day Execution Velocity Score (Habits + Timetable Executions + Engine Logs, 0% on inactive days)
   const executionData = useMemo(() => {
     const data: { name: string; score: number }[] = [];
     const savedLogs = localStorage.getItem(`quantum_pulse_logs_${uid}`);
     const savedHabits = localStorage.getItem(`quantum_pulse_habits_${uid}`);
-    
-    let habitsCount = 4;
+    const execLogs = Array.isArray(state.settings?.execution_logs) ? state.settings.execution_logs : [];
+
     let habitsList: any[] = [];
     if (savedHabits) {
       try {
         const p = JSON.parse(savedHabits);
-        if (Array.isArray(p) && p.length > 0) {
-          habitsCount = p.length;
-          habitsList = p;
-        }
+        if (Array.isArray(p)) habitsList = p;
       } catch {}
     }
 
@@ -91,30 +86,45 @@ export function AnalyticsMatrix() {
       try { logs = JSON.parse(savedLogs); } catch {}
     }
 
-    const baselineScores = [85, 92, 78, 95, 90, 88, 75];
-
     for (let i = 6; i >= 0; i--) {
       const d = addDays(today, -i);
-      const dStr = toDateStr(d);
+      const dStr = getLocalDateString(d);
       const dayName = d.toLocaleDateString(undefined, { weekday: 'short' });
 
       let done = 0;
-      if (habitsList.length > 0) {
-        habitsList.forEach(h => {
-          const req = h.habitType === 'counter' ? (h.dailyGoal || 1) : 1;
-          const val = logs[`${h.id}_${dStr}`] || 0;
-          if (val >= req) done++;
-        });
-        const calculated = Math.round((done / habitsCount) * 100);
-        data.push({ name: dayName, score: calculated > 0 ? calculated : baselineScores[6 - i] });
-      } else {
-        data.push({ name: dayName, score: baselineScores[6 - i] });
+      let total = habitsList.length;
+
+      habitsList.forEach(h => {
+        const req = h.habitType === 'counter' ? (h.dailyGoal || 1) : 1;
+        const val = logs[`${h.id}_${dStr}`] || 0;
+        if (val >= req) done++;
+      });
+
+      const dayExecRaw =
+        localStorage.getItem(`quantum_exec_${uid}_${dStr}`) ||
+        localStorage.getItem(`quantum_exec_default_${dStr}`);
+      let dayExecCount = 0;
+      if (dayExecRaw) {
+        try {
+          const arr = JSON.parse(dayExecRaw);
+          if (Array.isArray(arr)) dayExecCount = arr.length;
+        } catch {}
       }
+      const settingsDayCount = execLogs.filter((l: any) => l.date === dStr && l.status === 'completed').length;
+      const completedBlocks = Math.max(dayExecCount, settingsDayCount);
+
+      if (completedBlocks > 0) {
+        done += completedBlocks;
+        total += Math.max(completedBlocks, Array.isArray(state.settings?.timetable) ? state.settings.timetable.length : completedBlocks);
+      }
+
+      const calculated = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      data.push({ name: dayName, score: calculated });
     }
     return data;
-  }, [uid]);
+  }, [uid, state.settings?.execution_logs, state.settings?.timetable]);
 
-  const streakDays = state.streakCount || 1;
+  const streakDays = state.streakCount || 0;
 
   return (
     <motion.div 
@@ -138,7 +148,7 @@ export function AnalyticsMatrix() {
           </div>
           <div className="glass-panel p-6 flex flex-col items-center justify-center text-center">
             <Activity className="text-emerald-500 mb-2" size={32} />
-            <p className="text-3xl font-bold text-textMain">{currentMass.toFixed(1)} kg</p>
+            <p className="text-3xl font-bold text-textMain">{currentMass > 0 ? `${currentMass.toFixed(1)} kg` : 'Unlogged'}</p>
             <p className="text-xs text-textMuted uppercase tracking-widest mt-1">Current Mass</p>
           </div>
           <div className="glass-panel p-6 flex flex-col items-center justify-center text-center">

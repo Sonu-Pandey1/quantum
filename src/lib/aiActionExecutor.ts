@@ -1,5 +1,7 @@
 import { getGeminiApiKey } from './aiService';
 import { supabase } from './supabaseClient';
+import { getLocalDateString, calculateScheduledDurationMins, computeProportionalTaskXp, getWindowOrSessionDurationSpent } from './utils';
+import { syncHabitFromExternal } from './autoSync';
 import type { Pillar } from '../hooks/useProgression';
 import toast from 'react-hot-toast';
 
@@ -94,7 +96,7 @@ export interface AIExecutionResult {
   investment?: AIFinancialInvestmentPayload;
   practiceQuestion?: AIPracticeQuestionPayload;
   settings?: AISettingsPayload;
-  navigationView?: 'dashboard' | 'practice' | 'engagement' | 'vault' | 'rank' | 'strategic_control';
+  navigationView?: 'dashboard' | 'practice' | 'engagement' | 'vault' | 'rank' | 'strategic_control' | 'lab' | 'analytics' | 'ai_counsel';
   setEnergyMode?: 'optimal' | 'normal' | 'low' | 'survival' | 'relax';
   completeTimetableTask?: { task_name: string };
   skipTimetableTask?: { task_name: string };
@@ -130,7 +132,7 @@ Supported Action Capabilities:
 12. 'LOG_FINANCIAL_INVESTMENT': Log an investment or education expense into Vault.
 13. 'ADD_PRACTICE_QUESTION': Create an interactive coding challenge for The Arena.
 14. 'UPDATE_PROFILE_SETTINGS': Change theme ('emerald','purple','gold','quantum','rose','amber','cyan','orange','indigo'), change display name, set/add/remove goals, change archetype ('Technical Elite','Wealth Architect','Vitality Vanguard'), or adjust baseline.
-15. 'NAVIGATE_VIEW': Navigate to 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'.
+15. 'NAVIGATE_VIEW': Navigate to 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'|'lab'|'analytics'|'ai_counsel'.
 16. 'SET_ENERGY_MODE': When the user expresses low energy, fatigue, illness, sickness, burnout, or requests relax/survival mode ("I feel weak", "switch to relax mode", "I'm sick today", "activate survival mode", "take it easy", "turn on relax mode", or "back to normal / high energy"). Values: 'optimal'|'normal'|'low'|'survival'|'relax'.
 17. 'COMPLETE_TIMETABLE_TASK': When the user says they completed, executed, or finished a timetable execution block or routine ("done morning routine", "completed deep work", "finished gym", "mark timetable done", "check off current block").
 18. 'SKIP_TIMETABLE_TASK': When the user asks to skip a timetable execution block ("skip gym today", "can't do deep work 2").
@@ -214,7 +216,7 @@ export async function executeAIResult(
 ): Promise<string> {
   const { userId, updateProfile, setTheme, addXp } = helpers;
   const todayDow = new Date().getDay();
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateString();
   const executedDetails: string[] = [];
 
   // 1. Navigation Action
@@ -430,6 +432,27 @@ export async function executeAIResult(
     const existingBio = JSON.parse(localStorage.getItem(`quantum_pulse_bio_${userId}_${todayStr}`) || '{}');
     const updatedBio = { ...existingBio, weightKg: wVal };
     localStorage.setItem(`quantum_pulse_bio_${userId}_${todayStr}`, JSON.stringify(updatedBio));
+    localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(updatedBio));
+    try {
+      const ledgerKey = `quantum_health_ledger_${userId}`;
+      const existingLedger = JSON.parse(localStorage.getItem(ledgerKey) || '[]');
+      const nextLedger = [
+        {
+          id: `b-ai-weight-${Date.now()}`,
+          title: 'Body Weight Measurement',
+          category: 'mass',
+          value: wVal,
+          unit: 'kg',
+          notes: 'Logged via AI Command Matrix',
+          date: todayStr,
+          xpAwarded: 15,
+        },
+        ...(Array.isArray(existingLedger) ? existingLedger : []),
+      ];
+      localStorage.setItem(ledgerKey, JSON.stringify(nextLedger));
+      window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: nextLedger }));
+    } catch {}
+    window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: updatedBio }));
     await addXp('Health', `Weight measurement: ${wVal}kg`, 15);
     executedDetails.push(`Logged body weight: ${wVal} kg (+15 Health XP)`);
   }
@@ -450,6 +473,7 @@ export async function executeAIResult(
     localStorage.setItem(`quantum_investments_${userId}`, JSON.stringify([logItem, ...existingInvs]));
     const earnedXp = Math.min(50, Math.max(10, Math.round(inv.amount / 100)));
     await addXp(inv.pillar || 'Finance', `Logged Investment: ${inv.title}`, earnedXp);
+    syncHabitFromExternal(userId, /ledger|cashflow|wealth|finance|audit|invest/i, todayStr, 'Finance');
     executedDetails.push(`Logged ₹${inv.amount} into Vault: "${inv.title}" (+${earnedXp} XP)`);
     window.dispatchEvent(new CustomEvent('quantum_investments_updated'));
   }
@@ -540,7 +564,28 @@ export async function executeAIResult(
     const blockTitle = match.name || match.title || result.completeTimetableTask.task_name;
     const blockPillar = (match.pillar || 'Study') as Pillar;
     const blockPriority = match.priority || match.task_target || 'Medium';
-    const xpAward = blockPriority === 'High' ? 100 : (blockPriority === 'Low' ? 40 : 60);
+    const maxAssigned = blockPriority === 'High' ? 100 : (blockPriority === 'Low' ? 40 : 60);
+    const bStart = match.start || match.start_time || '09:00';
+    const bEnd = match.end || match.end_time || '10:00';
+    const schedMins = calculateScheduledDurationMins(bStart, bEnd, match.duration_minutes || 60);
+    const { durationSpentMins, activeSessionKeyToClear } = getWindowOrSessionDurationSpent(
+      blockId,
+      blockTitle,
+      bStart,
+      bEnd,
+      schedMins,
+      [userId, 'default']
+    );
+    if (activeSessionKeyToClear) {
+      try {
+        localStorage.removeItem(activeSessionKeyToClear);
+        localStorage.removeItem('quantum_active_session_default');
+      } catch {}
+    }
+    const followWknd = (localStorage.getItem(`quantum_weekend_follow_${userId}`) ?? localStorage.getItem('quantum_weekend_follow_default')) === 'true';
+    const isWknd = todayDow === 0 || todayDow === 6;
+    const xpCalc = computeProportionalTaskXp(maxAssigned, durationSpentMins, schedMins, isWknd && followWknd);
+    const xpAward = xpCalc.totalXp;
 
     const execKeys = [
       `quantum_exec_${userId}_${todayStr}`,
@@ -569,16 +614,16 @@ export async function executeAIResult(
       task_id: blockId,
       title: blockTitle,
       pillar: blockPillar,
-      scheduled_start: '09:00',
-      scheduled_end: '10:00',
-      scheduled_duration: 60,
+      scheduled_start: bStart,
+      scheduled_end: bEnd,
+      scheduled_duration: schedMins,
       started_at: new Date().toISOString(),
       ended_at: new Date().toISOString(),
-      duration_spent: 60,
-      status: 'completed',
+      duration_spent: durationSpentMins,
+      status: durationSpentMins < schedMins ? 'left_midway' : 'completed',
       reason: 'Executed autonomously via AI Co-Pilot',
-      xp_base: xpAward,
-      xp_max_assigned: xpAward,
+      xp_base: xpCalc.baseEarnedXp,
+      xp_max_assigned: maxAssigned,
       xp_earned: xpAward,
       date: todayStr
     };

@@ -45,11 +45,15 @@
 
 @layer utilities {
   .glass-panel {
-    @apply bg-[#121214]/60 backdrop-blur-2xl border border-white/5 rounded-[24px] shadow-2xl;
+    @apply bg-[#121214]/90 md:bg-[#121214]/65 md:backdrop-blur-2xl border border-white/5 rounded-[24px] shadow-2xl;
   }
   
   .glass-panel-hover {
-    @apply transition-all duration-300 hover:bg-[#121214]/80 hover:border-white/10 hover:shadow-primary/5 hover:scale-[1.01];
+    @apply transition-all duration-300 hover:bg-[#121214]/95 md:hover:bg-[#121214]/80 hover:border-white/10 hover:shadow-primary/5 hover:scale-[1.01];
+  }
+
+  .mobile-scroll-touch {
+    -webkit-overflow-scrolling: touch;
   }
 
   .text-glow {
@@ -107,10 +111,6 @@
     }
     .mobile-text-sm {
       @apply text-[13px] leading-relaxed;
-    }
-    /* Better touch targets */
-    button, a {
-      @apply min-h-[44px] min-w-[44px];
     }
   }
 }

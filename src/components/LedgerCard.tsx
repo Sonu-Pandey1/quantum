@@ -1,24 +1,58 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { TrendingUp, Plus, Wallet } from 'lucide-react';
+import { TrendingUp, Plus, Wallet, Pencil, Check } from 'lucide-react';
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
+import { useProgression } from '../hooks/useProgression';
+import { getLocalDateString } from '../lib/utils';
+import { syncHabitFromExternal } from '../lib/autoSync';
 
 interface Investment {
   id: string;
   title: string;
   amount: number;
+  type?: 'investment' | 'income' | 'expense' | 'asset';
+  date?: string;
 }
 
 export function LedgerCard({ onClick }: { onClick?: () => void }) {
-  const currentIncome = 14000;
-  const targetIncome = 50000;
-  const progress = (currentIncome / targetIncome) * 100;
-
+  const { state, addXp } = useProgression();
+  const displayName = state.displayName || 'operator';
   const [investments, setInvestments] = useState<Investment[]>([]);
   const [newTitle, setNewTitle] = useState('');
   const [newAmount, setNewAmount] = useState('');
   const [userId, setUserId] = useState<string>('default');
+  const [targetIncome, setTargetIncome] = useState<number>(() => {
+    return Number(localStorage.getItem(`quantum_ledger_target_${displayName}`) || localStorage.getItem('quantum_ledger_target_default') || 0);
+  });
+  const [editingTarget, setEditingTarget] = useState(false);
+  const [targetDraft, setTargetDraft] = useState('');
+
+  const currentIncome = investments.reduce((sum, item) => {
+    if (item.type === 'expense') return sum;
+    return sum + (Number(item.amount) || 0);
+  }, 0);
+  const progress = targetIncome > 0 ? Math.min(100, (currentIncome / targetIncome) * 100) : 0;
+
+  // Build real cumulative trend SVG points from logged entries
+  const trendSeries = (() => {
+    if (investments.length === 0) return [];
+    const chronological = [...investments].reverse();
+    let cum = 0;
+    const vals = chronological.map(inv => {
+      const amt = Number(inv.amount) || 0;
+      cum += inv.type === 'expense' ? -amt : amt;
+      return Math.max(0, cum);
+    });
+    return vals.length === 1 ? [vals[0], vals[0]] : vals;
+  })();
+  const chartMin = trendSeries.length > 0 ? Math.min(...trendSeries, 0) : 0;
+  const chartMax = trendSeries.length > 0 ? Math.max(...trendSeries, targetIncome || 1, 1) : 1;
+  const svgPoints = trendSeries.map((val, idx) => {
+    const x = (idx / Math.max(1, trendSeries.length - 1)) * 100;
+    const y = 100 - ((val - chartMin) / Math.max(1, chartMax - chartMin)) * 90;
+    return `${x},${Math.max(5, Math.min(98, y))}`;
+  }).join(' ');
 
   useEffect(() => {
     const loadInvestments = async () => {
@@ -44,12 +78,8 @@ export function LedgerCard({ onClick }: { onClick?: () => void }) {
                 id: d.id,
                 title: d.description,
                 amount: d.amount,
-                date: new Date(d.created_at).toISOString().split('T')[0]
+                date: getLocalDateString(new Date(d.created_at))
               })));
-              return;
-            } else {
-              const saved = localStorage.getItem(`quantum_investments_${uid}`);
-              if (saved) setInvestments(JSON.parse(saved));
               return;
             }
           }
@@ -57,31 +87,61 @@ export function LedgerCard({ onClick }: { onClick?: () => void }) {
           console.error("Supabase sync failed, falling back to local.");
         }
       }
-      // Fallback
-      const saved = localStorage.getItem(`quantum_investments_${uid}`);
-      if (saved) {
-        setInvestments(JSON.parse(saved));
-      }
+      // Unified local load across Vault & Card
+      try {
+        const raw =
+          localStorage.getItem(`quantum_vault_ledger_${displayName}`) ||
+          localStorage.getItem(`quantum_investments_${displayName}`) ||
+          localStorage.getItem(`quantum_investments_${uid}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setInvestments(parsed);
+        }
+      } catch {}
     };
 
     loadInvestments();
-  }, []);
+    window.addEventListener('quantum_investments_updated', loadInvestments);
+    return () => window.removeEventListener('quantum_investments_updated', loadInvestments);
+  }, [displayName]);
+
+  const handleSaveTarget = () => {
+    const val = parseFloat(targetDraft);
+    if (isNaN(val) || val < 0) return;
+    setTargetIncome(val);
+    setEditingTarget(false);
+    localStorage.setItem(`quantum_ledger_target_${userId}`, String(val));
+    localStorage.setItem(`quantum_ledger_target_${displayName}`, String(val));
+    localStorage.setItem('quantum_ledger_target_default', String(val));
+    audio.playSuccess();
+  };
 
   const handleAddInvestment = async () => {
-    if (!newTitle || !newAmount) return;
+    const amt = Number(newAmount);
+    if (!newTitle.trim() || isNaN(amt) || amt <= 0) return;
     audio.playSuccess();
 
-    const investment: Investment = {
-      id: Date.now().toString(),
-      title: newTitle,
-      amount: Number(newAmount),
+    const todayStr = getLocalDateString();
+    const investment: any = {
+      id: `v-${Date.now()}`,
+      title: newTitle.trim(),
+      amount: amt,
+      type: 'investment',
+      pillar: 'Finance',
+      date: todayStr,
     };
 
     const updated = [investment, ...investments];
     setInvestments(updated);
 
-    // Local fallback scoped
     localStorage.setItem(`quantum_investments_${userId}`, JSON.stringify(updated));
+    localStorage.setItem(`quantum_investments_${displayName}`, JSON.stringify(updated));
+    localStorage.setItem(`quantum_vault_ledger_${displayName}`, JSON.stringify(updated));
+    window.dispatchEvent(new CustomEvent('quantum_investments_updated', { detail: updated }));
+
+    const xpAmt = Math.min(100, Math.max(15, Math.round(amt / 100)));
+    await addXp('Finance', `Ledger Investment: ${investment.title}`, xpAmt);
+    syncHabitFromExternal(displayName, /ledger|cashflow|wealth|finance|audit|invest/i, todayStr, 'Finance');
 
     // Supabase sync
     if (supabase && userId !== 'default') {
@@ -125,9 +185,41 @@ export function LedgerCard({ onClick }: { onClick?: () => void }) {
           </div>
         </div>
 
-        <div className="text-right">
-          <p className="text-sm text-textMuted mb-1">Target Income</p>
-          <p className="text-lg font-bold text-textMain">{formatCurrency(targetIncome)} <span className="text-xs text-textMuted font-normal">/mo</span></p>
+        <div className="text-right" onClick={e => e.stopPropagation()}>
+          <p className="text-sm text-textMuted mb-1">Target Capital</p>
+          {editingTarget ? (
+            <div className="flex items-center justify-end gap-1">
+              <input
+                type="number"
+                value={targetDraft}
+                onChange={e => setTargetDraft(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleSaveTarget(); }}
+                placeholder="₹ Target"
+                className="w-24 bg-surface border border-emerald-500/40 rounded px-2 py-0.5 text-sm font-bold text-textMain outline-none"
+                autoFocus
+              />
+              <button
+                type="button"
+                onClick={handleSaveTarget}
+                className="p-1 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500 hover:text-white"
+              >
+                <Check size={14} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setTargetDraft(targetIncome > 0 ? String(targetIncome) : '');
+                setEditingTarget(true);
+              }}
+              className="text-lg font-bold text-textMain hover:text-emerald-400 transition-colors flex items-center justify-end gap-1.5 ml-auto"
+              title="Edit Target Capital"
+            >
+              <span>{targetIncome > 0 ? formatCurrency(targetIncome) : 'Set Target'}</span>
+              <Pencil size={12} className="opacity-60" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -155,36 +247,42 @@ export function LedgerCard({ onClick }: { onClick?: () => void }) {
             <span>{Math.floor(progress)}% to Target</span>
           </div>
 
-          {/* Wealth Forecast Chart */}
+          {/* Real Cumulative Trajectory Chart */}
           <div className="mt-auto">
-            <h4 className="text-xs font-semibold text-textMuted uppercase tracking-widest mb-2">12-Month Forecast</h4>
-            <div className="h-16 w-full relative flex items-end border-b border-l border-border/50 pb-1 pl-1">
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full overflow-visible">
-                <defs>
-                  <linearGradient id="wealthGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="rgba(16,185,129,0.4)" />
-                    <stop offset="100%" stopColor="rgba(16,185,129,0)" />
-                  </linearGradient>
-                </defs>
-                <polyline
-                  fill="none"
-                  stroke="rgb(16,185,129)"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points="0,80 10,75 20,60 30,58 40,40 50,42 60,20 70,25 80,10 90,5 100,0"
-                  className="drop-shadow-[0_0_4px_rgba(16,185,129,0.8)]"
-                />
-                <polygon
-                  fill="url(#wealthGrad)"
-                  points="0,100 0,80 10,75 20,60 30,58 40,40 50,42 60,20 70,25 80,10 90,5 100,0 100,100"
-                />
-              </svg>
-              <div className="absolute inset-0 flex justify-between items-end text-[9px] text-textMuted pt-1 pointer-events-none -bottom-4">
-                <span>Month 1</span>
-                <span>Target (50k)</span>
+            <h4 className="text-xs font-semibold text-textMuted uppercase tracking-widest mb-2">Capital Trajectory ({investments.length} logs)</h4>
+            {svgPoints ? (
+              <div className="h-16 w-full relative flex items-end border-b border-l border-border/50 pb-1 pl-1">
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full overflow-visible">
+                  <defs>
+                    <linearGradient id="wealthGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="rgba(16,185,129,0.4)" />
+                      <stop offset="100%" stopColor="rgba(16,185,129,0)" />
+                    </linearGradient>
+                  </defs>
+                  <polyline
+                    fill="none"
+                    stroke="rgb(16,185,129)"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={svgPoints}
+                    className="drop-shadow-[0_0_4px_rgba(16,185,129,0.8)]"
+                  />
+                  <polygon
+                    fill="url(#wealthGrad)"
+                    points={`0,100 ${svgPoints} 100,100`}
+                  />
+                </svg>
+                <div className="absolute inset-0 flex justify-between items-end text-[9px] text-textMuted pt-1 pointer-events-none -bottom-4">
+                  <span>Start</span>
+                  <span>{targetIncome > 0 ? `Target (${formatCurrency(targetIncome)})` : formatCurrency(currentIncome)}</span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="h-16 w-full flex items-center justify-center rounded-xl border border-border/50 bg-background/30 text-[10px] text-textMuted">
+                Log transactions to render real trajectory
+              </div>
+            )}
           </div>
         </div>
 
