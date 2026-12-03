@@ -6,6 +6,11 @@ import confetti from 'canvas-confetti';
 import toast from 'react-hot-toast';
 import { audio } from '../lib/audio';
 import { syncQueue } from '../lib/syncQueue';
+import {
+  dedupeExecutionLogs,
+  normalizeExecutionTaskId,
+  appendLocalActivityLog,
+} from '../lib/utils';
 
 export type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind';
 
@@ -281,6 +286,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
   const earnedBadgeIdsRef = useRef<string[]>([]);
   const timetableXpClaimsRef = useRef<Record<string, string[]>>({});
   const settingsRef = useRef<any>({});
+  const pendingLogWriteRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => { pillarXpRef.current = pillarXp; }, [pillarXp]);
   useEffect(() => { totalXpRef.current = totalXp; }, [totalXp]);
@@ -298,13 +304,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
 
     function mergeExecutionLogs(a: any[] = [], b: any[] = []): any[] {
-      const map = new Map<string, any>();
-      [...a, ...b].forEach((entry) => {
-        if (!entry) return;
-        const key = entry.id ? String(entry.id) : `${entry.task_id}_${entry.date}_${entry.ended_at || ''}`;
-        map.set(key, entry);
-      });
-      return Array.from(map.values());
+      return dedupeExecutionLogs([...a, ...b]);
     }
 
     async function loadProfile() {
@@ -327,8 +327,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         if (!cancelled && localSettingsRaw) {
           try {
             const ls = JSON.parse(localSettingsRaw);
-            setSettings(ls);
-            settingsRef.current = ls;
+            const cleanedLogs = dedupeExecutionLogs(ls.execution_logs || []);
+            const cleanedSettings = { ...ls, execution_logs: cleanedLogs };
+            setSettings(cleanedSettings);
+            settingsRef.current = cleanedSettings;
+            if (Array.isArray(ls.execution_logs) && cleanedLogs.length !== ls.execution_logs.length) {
+              localStorage.setItem('quantum_profile_settings_default', JSON.stringify(cleanedSettings));
+            }
           } catch {}
         }
         setLoading(false);
@@ -359,8 +364,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           if (localSettingsRaw) {
             try {
               const ls = JSON.parse(localSettingsRaw);
-              setSettings(ls);
-              settingsRef.current = ls;
+              const cleanedLogs = dedupeExecutionLogs(ls.execution_logs || []);
+              const cleanedSettings = { ...ls, execution_logs: cleanedLogs };
+              setSettings(cleanedSettings);
+              settingsRef.current = cleanedSettings;
+              if (Array.isArray(ls.execution_logs) && cleanedLogs.length !== ls.execution_logs.length) {
+                localStorage.setItem('quantum_profile_settings_default', JSON.stringify(cleanedSettings));
+              }
             } catch {}
           }
           if (guestOnboarding) setOnboardingCompleted(true);
@@ -390,13 +400,14 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
         const localBuffs = JSON.parse(localStorage.getItem(`quantum_buffs_${user.id}`) || '[]');
         const rawDbSettings = (profile as any).settings || {};
-        // Merge any un-synced local execution logs saved offline or pre-refresh
+        // Merge & deduplicate any existing 3x duplicates or un-synced local execution logs
         let localSettings: any = {};
         try {
           const lRaw = localStorage.getItem(`quantum_profile_settings_${user.id}`) || localStorage.getItem('quantum_profile_settings_default');
           if (lRaw) localSettings = JSON.parse(lRaw);
         } catch {}
-        const mergedLogs = mergeExecutionLogs(rawDbSettings.execution_logs || [], localSettings.execution_logs || []);
+        const rawDbLogs = Array.isArray(rawDbSettings.execution_logs) ? rawDbSettings.execution_logs : [];
+        const mergedLogs = mergeExecutionLogs(rawDbLogs, localSettings.execution_logs || []);
         const dbSettings = {
           ...rawDbSettings,
           execution_logs: mergedLogs,
@@ -405,6 +416,12 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           localStorage.setItem(`quantum_profile_settings_${user.id}`, JSON.stringify(dbSettings));
           localStorage.setItem('quantum_profile_settings_default', JSON.stringify(dbSettings));
         } catch {}
+        // Permanently repair duplicated execution_logs in Supabase when cleanup collapses entries
+        if (supabase && mergedLogs.length !== rawDbLogs.length) {
+          void supabase.from('profiles').update({ settings: dbSettings }).eq('id', user.id).then(({ error }) => {
+            if (error) console.warn('[useProgression] remote execution_logs cleanup warning:', error.message);
+          });
+        }
 
         const dbTheme = dbSettings.theme || localStorage.getItem(`quantum_theme_${user.id}`) || 'quantum';
         const dbBaselineLevel = Number(dbSettings.baselineLevel) || 0;
@@ -664,6 +681,14 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       }));
     } catch {}
 
+    appendLocalActivityLog(activeUid, {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action_type: actionType,
+      xp_earned: finalAmount,
+      pillar,
+      created_at: new Date().toISOString(),
+    });
+
     if (supabase && userId) {
       void (async () => {
         const { error } = await supabase
@@ -850,54 +875,75 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
   // Safe, race-free execution log appender that preserves all existing logs across localStorage & Supabase
   const appendExecutionLog = useCallback(async (logEntry: any): Promise<void> => {
-    let userId = userIdRef.current;
-    if (!userId && supabase) {
-      const user = await getSessionUser();
-      if (user) {
-        userId = user.id;
-        userIdRef.current = userId;
+    const runAppend = async () => {
+      let userId = userIdRef.current;
+      if (!userId && supabase) {
+        const user = await getSessionUser();
+        if (user) {
+          userId = user.id;
+          userIdRef.current = userId;
+        }
       }
-    }
-    const activeUid = userId || 'default';
+      const activeUid = userId || 'default';
 
-    let existingLocalLogs: any[] = [];
-    try {
-      const raw = localStorage.getItem(`quantum_profile_settings_${activeUid}`) || localStorage.getItem('quantum_profile_settings_default');
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (Array.isArray(p.execution_logs)) existingLocalLogs = p.execution_logs;
+      let existingLocalLogs: any[] = [];
+      for (const k of [`quantum_profile_settings_${activeUid}`, 'quantum_profile_settings_default']) {
+        try {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (Array.isArray(p.execution_logs)) {
+              existingLocalLogs = [...existingLocalLogs, ...p.execution_logs];
+            }
+          }
+        } catch {}
       }
-    } catch {}
 
-    const refLogs = Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : [];
-    const map = new Map<string, any>();
-    [...existingLocalLogs, ...refLogs, logEntry].forEach((entry) => {
-      if (!entry) return;
-      const key = entry.id ? String(entry.id) : `${entry.task_id}_${entry.date}_${entry.ended_at || ''}`;
-      map.set(key, entry);
-    });
-    const mergedLogs = Array.from(map.values());
+      const refLogs = Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : [];
+      const mergedLogs = dedupeExecutionLogs([...existingLocalLogs, ...refLogs, logEntry]);
 
-    const mergedSettings = {
-      ...(settingsRef.current || {}),
-      execution_logs: mergedLogs,
+      const mergedSettings = {
+        ...(settingsRef.current || {}),
+        execution_logs: mergedLogs,
+      };
+
+      setSettings(mergedSettings);
+      settingsRef.current = mergedSettings;
+
+      try {
+        localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(mergedSettings));
+        localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+      } catch {}
+
+      if (logEntry) {
+        appendLocalActivityLog(activeUid, {
+          id: String(logEntry.id || `${logEntry.task_id}_${logEntry.date}`),
+          action_type: logEntry.title
+            ? `${logEntry.title}${logEntry.duration_spent ? ` (${logEntry.duration_spent}m)` : ''}`
+            : 'Execution Logged',
+          xp_earned: Number(logEntry.xp_earned || 0),
+          pillar: String(logEntry.pillar || 'Mind'),
+          created_at: logEntry.ended_at || new Date().toISOString(),
+        });
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('quantum_execution_logs_updated', { detail: mergedLogs }));
+        window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+      }
+
+      if (supabase && userId) {
+        try {
+          await supabase.from('profiles').update({ settings: mergedSettings }).eq('id', userId);
+        } catch (err) {
+          console.warn('[appendExecutionLog] remote sync warning:', err);
+        }
+      }
     };
 
-    setSettings(mergedSettings);
-    settingsRef.current = mergedSettings;
-
-    try {
-      localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(mergedSettings));
-      localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
-    } catch {}
-
-    if (supabase && userId) {
-      try {
-        await supabase.from('profiles').update({ settings: mergedSettings }).eq('id', userId);
-      } catch (err) {
-        console.warn('[appendExecutionLog] remote sync warning:', err);
-      }
-    }
+    const nextWrite = pendingLogWriteRef.current.then(runAppend, runAppend);
+    pendingLogWriteRef.current = nextWrite;
+    return nextWrite;
   }, []);
 
   // Secure Timetable XP Claiming Ledger with Detailed Breakdown
@@ -913,17 +959,22 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     const todayClaims = claims[today] ? [...claims[today]] : [];
 
     const stringTaskId = String(taskId);
+    const normTaskId = normalizeExecutionTaskId(stringTaskId);
 
     const emptyBreakdown: XpBreakdown = { base: 0, streakBonus: 0, archetypeBonus: 0, total: 0 };
 
-    if (todayClaims.includes(stringTaskId)) {
+    const alreadyClaimed = todayClaims.some(
+      id => String(id) === stringTaskId || (normTaskId && normalizeExecutionTaskId(id) === normTaskId)
+    );
+    if (alreadyClaimed) {
       return { awarded: false, xpEarned: 0, breakdown: emptyBreakdown };
     }
 
-    // Unclaimed! Award XP
+    // Unclaimed! Store both raw and normalized IDs synchronously before await addXp to block race double-claims
+    const recordedIds = Array.from(new Set([...todayClaims, stringTaskId, ...(normTaskId ? [normTaskId] : [])]));
     const newClaims = {
       ...claims,
-      [today]: [...todayClaims, stringTaskId]
+      [today]: recordedIds
     };
 
     setTimetableXpClaims(newClaims);
@@ -959,9 +1010,15 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       try {
         const { data } = await supabase.from('profiles').select('settings').eq('id', uid).single();
         const currentSettings = data?.settings || {};
+        const safeLogs = dedupeExecutionLogs([
+          ...(Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : []),
+          ...(Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : []),
+        ]);
         const mergedRemote = {
           ...currentSettings,
+          ...(settingsRef.current || {}),
           ...updatedSettings,
+          execution_logs: safeLogs,
           timetableXpClaims: newClaims
         };
         await supabase.from('profiles').update({ settings: mergedRemote }).eq('id', uid);
@@ -1231,16 +1288,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           if (updates.display_name) setDisplayName(updates.display_name);
           if (updates.settings) {
             const curRef = settingsRef.current || {};
-            // Safeguard execution_logs so stale callers never drop logs
+            // Safeguard & deduplicate execution_logs so stale callers never duplicate or drop logs
             const curLogs = Array.isArray(curRef.execution_logs) ? curRef.execution_logs : [];
             const updLogs = Array.isArray(updates.settings.execution_logs) ? updates.settings.execution_logs : [];
-            const logMap = new Map<string, any>();
-            [...curLogs, ...updLogs].forEach((entry) => {
-              if (!entry) return;
-              const key = entry.id ? String(entry.id) : `${entry.task_id}_${entry.date}_${entry.ended_at || ''}`;
-              logMap.set(key, entry);
-            });
-            const safeLogs = Array.from(logMap.values());
+            const safeLogs = dedupeExecutionLogs([...curLogs, ...updLogs]);
 
             const mergedSettings = {
               ...curRef,
@@ -1259,6 +1310,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                 localStorage.setItem(`quantum_timetable_${activeUid}`, JSON.stringify(mergedSettings.timetable));
               }
             } catch {}
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('quantum_execution_logs_updated', { detail: mergedSettings.execution_logs }));
+            }
             if (updates.settings.baselineLevel !== undefined) {
               setBaselineLevel(updates.settings.baselineLevel);
               baselineLevelRef.current = updates.settings.baselineLevel;

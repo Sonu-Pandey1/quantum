@@ -1,7 +1,15 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { format } from 'date-fns';
-import { calculateScheduledDurationMins, computeProportionalTaskXp, getWindowOrSessionDurationSpent } from '../lib/utils';
+import {
+  calculateScheduledDurationMins,
+  computeProportionalTaskXp,
+  getWindowOrSessionDurationSpent,
+  dedupeExecutionLogs,
+  buildExecutionLogId,
+  normalizeExecutionTaskId,
+  appendLocalActivityLog,
+} from '../lib/utils';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -532,7 +540,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
     let executionLogEntry: any = null;
     if (newCompleted) {
       executionLogEntry = {
-        id: Math.random().toString(36).substring(2),
+        id: buildExecutionLogId('block', stringTaskId, today, `${startStr}-${endStr}`),
         task_id: stringTaskId,
         title: task?.name || 'Protocol Task',
         pillar: task?.pillar || 'Mind',
@@ -550,14 +558,45 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
         date: today
       };
 
+      const normTaskId = normalizeExecutionTaskId(stringTaskId);
+      const ownerId = activeUid || userId || 'default';
       try {
-        const localSettingsKey = `quantum_profile_settings_${activeUid || userId || 'default'}`;
+        const localSettingsKey = `quantum_profile_settings_${ownerId}`;
         const existingRaw = localStorage.getItem(localSettingsKey) || localStorage.getItem('quantum_profile_settings_default');
         let parsedSettings = existingRaw ? JSON.parse(existingRaw) : {};
         const localLogs = Array.isArray(parsedSettings.execution_logs) ? parsedSettings.execution_logs : [];
-        parsedSettings.execution_logs = [...localLogs, executionLogEntry];
+        parsedSettings.execution_logs = dedupeExecutionLogs([...localLogs, executionLogEntry]);
         localStorage.setItem(localSettingsKey, JSON.stringify(parsedSettings));
         localStorage.setItem('quantum_profile_settings_default', JSON.stringify(parsedSettings));
+
+        // Mirror into timeline completions so Home crosses off immediately
+        for (const owner of Array.from(new Set([ownerId, 'default'].filter(Boolean)))) {
+          const tlKey = `quantum_pulse_timeline_completions_${owner}`;
+          const rawTl = localStorage.getItem(tlKey);
+          const tlMap: Record<string, string[]> = rawTl ? JSON.parse(rawTl) : {};
+          for (const k of Array.from(new Set([stringTaskId, normTaskId, `tb-${normTaskId}`].filter(Boolean)))) {
+            const prevDates = Array.isArray(tlMap[k]) ? tlMap[k] : [];
+            if (!prevDates.includes(today)) tlMap[k] = [...prevDates, today];
+          }
+          localStorage.setItem(tlKey, JSON.stringify(tlMap));
+
+          const dailyCompKey = `quantum_daily_completions_${owner}_${today}`;
+          const rawComp = localStorage.getItem(dailyCompKey);
+          const compList: string[] = rawComp ? JSON.parse(rawComp) : [];
+          for (const val of [stringTaskId, normTaskId, `tb-${normTaskId}`, task?.name]) {
+            if (val && !compList.map(String).includes(String(val))) compList.push(String(val));
+          }
+          localStorage.setItem(dailyCompKey, JSON.stringify(compList));
+        }
+
+        appendLocalActivityLog(ownerId, {
+          id: executionLogEntry.id,
+          action_type: `${executionLogEntry.title} (${durationSpentMins}m)`,
+          xp_earned: awardedTotalXp,
+          pillar: executionLogEntry.pillar,
+          created_at: executionLogEntry.ended_at,
+        });
+        window.dispatchEvent(new CustomEvent('quantum_execution_logs_updated', { detail: parsedSettings.execution_logs }));
       } catch {}
     }
 
@@ -573,7 +612,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
         } else {
           const { data: inserted } = await supabase
             .from('daily_completions')
-            .insert({ user_id: activeUid, date: today, task_id: stringTaskId, completed: newCompleted, completed_at: newCompleted ? new Date().toISOString() : null })
+            .upsert({ user_id: activeUid, date: today, task_id: stringTaskId, completed: newCompleted, completed_at: newCompleted ? new Date().toISOString() : null }, { onConflict: 'user_id,date,task_id' })
             .select()
             .maybeSingle();
           if (inserted) {
@@ -595,7 +634,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
               await supabase.from('profiles').update({
                 settings: {
                   ...currentSettings,
-                  execution_logs: [...existingLogs, executionLogEntry]
+                  execution_logs: dedupeExecutionLogs([...existingLogs, executionLogEntry])
                 }
               }).eq('id', activeUid);
             })()

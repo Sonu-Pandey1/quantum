@@ -4,6 +4,7 @@ import { format, startOfWeek, addDays, isSameDay, parseISO } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Flame, Info, Calendar, Clock, Activity, X, Zap } from 'lucide-react';
 import { GraphSkeleton } from './Skeleton';
+import { dedupeExecutionLogs, getLocalDateString, readLocalActivityLogs } from '../lib/utils';
 
 interface DayActivity {
   date: string;
@@ -36,45 +37,60 @@ export function ActivityGraph() {
   // ── Fetch heatmap data from daily_activity ──────────────────────────────
   useEffect(() => {
     fetchHeatmap();
+    const handleRefresh = () => { fetchHeatmap(); };
+    window.addEventListener('quantum_activity_updated', handleRefresh);
+    window.addEventListener('quantum_execution_logs_updated', handleRefresh);
+    return () => {
+      window.removeEventListener('quantum_activity_updated', handleRefresh);
+      window.removeEventListener('quantum_execution_logs_updated', handleRefresh);
+    };
   }, [selectedYear]);
 
   async function fetchHeatmap() {
-    if (!supabase) return;
-    // FIX: getSession() reads from localStorage — no HTTP call, no 403
-    const { data: { session } } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user) {
-      setLoading(false);
-      return;
+    const startOfYear = `${selectedYear}-01-01`;
+    const endOfYear = `${selectedYear}-12-31T23:59:59.999Z`;
+
+    let user: any = null;
+    if (supabase) {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        user = session?.user ?? null;
+      } catch {}
     }
 
-    const startOfYear = `${selectedYear}-01-01`;
-    const endOfYear = `${selectedYear}-12-31`;
+    let dailyRows: any[] | null = null;
+    let logs: any[] | null = null;
+    let profile: any = null;
 
-    const [{ data: dailyRows }, { data: logs }, { data: profile }] = await Promise.all([
-      supabase
-        .from('daily_activity')
-        .select('date, activity_count')
-        .eq('user_id', user.id)
-        .gte('date', startOfYear)
-        .lte('date', endOfYear),
-      supabase
-        .from('activity_logs')
-        .select('created_at, action_type')
-        .eq('user_id', user.id)
-        .gte('created_at', startOfYear)
-        .lte('created_at', endOfYear),
-      supabase
-        .from('profiles')
-        .select('streak_count, created_at')
-        .eq('id', user.id)
-        .single(),
-    ]);
+    if (supabase && user) {
+      const res = await Promise.all([
+        supabase
+          .from('daily_activity')
+          .select('date, activity_count')
+          .eq('user_id', user.id)
+          .gte('date', startOfYear)
+          .lte('date', `${selectedYear}-12-31`),
+        supabase
+          .from('activity_logs')
+          .select('created_at, action_type')
+          .eq('user_id', user.id)
+          .gte('created_at', `${selectedYear}-01-01T00:00:00.000Z`)
+          .lte('created_at', endOfYear),
+        supabase
+          .from('profiles')
+          .select('streak_count, created_at')
+          .eq('id', user.id)
+          .single(),
+      ]);
+      dailyRows = res[0].data;
+      logs = res[1].data;
+      profile = res[2].data;
+    }
 
     if (profile?.created_at) {
       const creationDate = parseISO(profile.created_at);
       setAccountCreatedAt(creationDate);
-      
+
       const creationYear = creationDate.getFullYear();
       const currentYear = new Date().getFullYear();
       const years = [];
@@ -84,95 +100,95 @@ export function ActivityGraph() {
       setAvailableYears(years);
     }
 
-    if (dailyRows || logs) {
-      const map: Record<string, DayActivity> = {};
-      let total = 0;
+    const map: Record<string, DayActivity> = {};
+    let total = 0;
 
-      // Group logs by day for accuracy and count
-      const logsPerDay: Record<string, number> = {};
-      const dailyAccuracy: Record<string, { solved: number; total: number }> = {};
-      logs?.forEach(log => {
-        const d = log.created_at.split('T')[0];
-        logsPerDay[d] = (logsPerDay[d] || 0) + 1;
-        if (!dailyAccuracy[d]) dailyAccuracy[d] = { solved: 0, total: 0 };
-        dailyAccuracy[d].total++;
-        if (!log.action_type?.startsWith('FAILED:')) {
-          dailyAccuracy[d].solved++;
+    // Group remote logs by local date
+    const logsPerDay: Record<string, number> = {};
+    const dailyAccuracy: Record<string, { solved: number; total: number }> = {};
+    logs?.forEach(log => {
+      const d = log.created_at ? getLocalDateString(new Date(log.created_at)) : '';
+      if (!d || !d.startsWith(`${selectedYear}-`)) return;
+      logsPerDay[d] = (logsPerDay[d] || 0) + 1;
+      if (!dailyAccuracy[d]) dailyAccuracy[d] = { solved: 0, total: 0 };
+      dailyAccuracy[d].total++;
+      if (!log.action_type?.startsWith('FAILED:')) {
+        dailyAccuracy[d].solved++;
+      }
+    });
+
+    // Also include local deduplicated execution_logs & local activity logs so offline/Sleep entries always render
+    const localExecPerDay: Record<string, number> = {};
+    try {
+      const execSources: any[] = [];
+      for (const k of Array.from(new Set([user?.id ? `quantum_profile_settings_${user.id}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]))) {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.execution_logs)) execSources.push(...parsed.execution_logs);
+        }
+      }
+      dedupeExecutionLogs(execSources).forEach((l: any) => {
+        if (l?.date && l.date.startsWith(`${selectedYear}-`)) {
+          localExecPerDay[l.date] = (localExecPerDay[l.date] || 0) + 1;
         }
       });
-
-      const dailyRowMap: Record<string, number> = {};
-      (dailyRows as any[] || []).forEach((row) => {
-        dailyRowMap[row.date] = row.activity_count ?? 0;
-      });
-
-      // Collect all dates across daily_activity and activity_logs
-      const allDates = new Set<string>([
-        ...Object.keys(dailyRowMap),
-        ...Object.keys(logsPerDay),
-      ]);
-
-      // Check localStorage execution logs for the year
-      try {
-        const activeUid = user.id;
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key && (key.startsWith(`quantum_exec_${activeUid}_${selectedYear}-`) || key.startsWith(`quantum_exec_${selectedYear}-`))) {
-            const parts = key.split('_');
-            const d = parts[parts.length - 1];
-            if (d && d.startsWith(`${selectedYear}-`)) {
-              const items = JSON.parse(localStorage.getItem(key) || '[]');
-              const count = Array.isArray(items) ? items.length : 0;
-              if (count > 0) {
-                allDates.add(d);
-                logsPerDay[d] = (logsPerDay[d] || 0) + count;
-              }
-            }
-          }
-        }
-      } catch {}
-
-      allDates.forEach(dateStr => {
-        const dbCount = dailyRowMap[dateStr] || 0;
-        const logCount = logsPerDay[dateStr] || 0;
-        const count = Math.max(dbCount, logCount);
-        if (count > 0) {
-          total += count;
-          let level = 0;
-          if (count >= 10) level = 4;
-          else if (count >= 5) level = 3;
-          else if (count >= 2) level = 2;
-          else if (count >= 1) level = 1;
-
-          const accInfo = dailyAccuracy[dateStr];
-          const accuracy = accInfo ? (accInfo.solved / accInfo.total) * 100 : undefined;
-          map[dateStr] = { date: dateStr, count, level, accuracy };
+      readLocalActivityLogs(user?.id).forEach(act => {
+        const d = act.created_at ? getLocalDateString(new Date(act.created_at)) : '';
+        if (d && d.startsWith(`${selectedYear}-`)) {
+          localExecPerDay[d] = (localExecPerDay[d] || 0) + 1;
         }
       });
+    } catch {}
 
-      // Longest activity streak
-      const sorted = Object.keys(map).sort();
-      let longest = 0, cur = 0;
-      let last: Date | null = null;
-      sorted.forEach((ds: string) => {
-        const d = parseISO(ds);
-        if (!last) { cur = 1; }
-        else {
-          const diff = Math.round((d.getTime() - last.getTime()) / 86400000);
-          cur = diff === 1 ? cur + 1 : 1;
-        }
-        longest = Math.max(longest, cur);
-        last = d;
-      });
+    const dailyRowMap: Record<string, number> = {};
+    (dailyRows as any[] || []).forEach((row) => {
+      dailyRowMap[row.date] = row.activity_count ?? 0;
+    });
 
-      const effectiveStreak = Math.max(profile?.streak_count ?? 0, cur, longest > 0 ? 1 : 0);
-      setStats({ total, longestStreak: Math.max(longest, effectiveStreak) });
-      setActivityData(map);
-      setCurrentStreakCount(effectiveStreak);
-    } else {
-      setCurrentStreakCount(profile?.streak_count ?? 0);
-    }
+    const allDates = new Set<string>([
+      ...Object.keys(dailyRowMap),
+      ...Object.keys(logsPerDay),
+      ...Object.keys(localExecPerDay),
+    ]);
 
+    allDates.forEach(dateStr => {
+      const dbCount = dailyRowMap[dateStr] || 0;
+      const logCount = logsPerDay[dateStr] || 0;
+      const localCount = localExecPerDay[dateStr] || 0;
+      const count = Math.max(dbCount, logCount, localCount);
+      if (count > 0) {
+        total += count;
+        let level = 0;
+        if (count >= 10) level = 4;
+        else if (count >= 5) level = 3;
+        else if (count >= 2) level = 2;
+        else if (count >= 1) level = 1;
+
+        const accInfo = dailyAccuracy[dateStr];
+        const accuracy = accInfo ? (accInfo.solved / accInfo.total) * 100 : undefined;
+        map[dateStr] = { date: dateStr, count, level, accuracy };
+      }
+    });
+
+    const sorted = Object.keys(map).sort();
+    let longest = 0, cur = 0;
+    let last: Date | null = null;
+    sorted.forEach((ds: string) => {
+      const d = parseISO(ds);
+      if (!last) { cur = 1; }
+      else {
+        const diff = Math.round((d.getTime() - last.getTime()) / 86400000);
+        cur = diff === 1 ? cur + 1 : 1;
+      }
+      longest = Math.max(longest, cur);
+      last = d;
+    });
+
+    const effectiveStreak = Math.max(profile?.streak_count ?? 0, cur, longest > 0 ? 1 : 0);
+    setStats({ total, longestStreak: Math.max(longest, effectiveStreak) });
+    setActivityData(map);
+    setCurrentStreakCount(effectiveStreak);
     setLoading(false);
   }
 
@@ -185,24 +201,31 @@ export function ActivityGraph() {
 
   // ── Fetch logs for a clicked day ─────────────────────────────────────────
   const fetchDayLogs = async (date: string) => {
-    if (!supabase) return;
     setLoadingLogs(true);
     setSelectedDay(date);
     setDayLogs([]);
 
-    // getSession() reads from localStorage — no HTTP call, no 403
-    const { data: { session } } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user) { setLoadingLogs(false); return; }
+    let user: any = null;
+    if (supabase) {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        user = session?.user ?? null;
+      } catch {}
+    }
 
-    // Full UTC day range
-    const { data } = await supabase
-      .from('activity_logs')
-      .select('id, action_type, pillar, xp_earned, created_at')
-      .eq('user_id', user.id)
-      .gte('created_at', `${date}T00:00:00.000Z`)
-      .lte('created_at', `${date}T23:59:59.999Z`)
-      .order('created_at', { ascending: false });
+    let data: any[] | null = null;
+    if (supabase && user) {
+      const startLocalIso = new Date(`${date}T00:00:00`).toISOString();
+      const endLocalIso = new Date(`${date}T23:59:59.999`).toISOString();
+      const res = await supabase
+        .from('activity_logs')
+        .select('id, action_type, pillar, xp_earned, created_at')
+        .eq('user_id', user.id)
+        .gte('created_at', startLocalIso)
+        .lte('created_at', endLocalIso)
+        .order('created_at', { ascending: false });
+      data = res.data;
+    }
 
     const combined: ActivityLog[] = (data ?? []).map(d => ({
       id: String(d.id),
@@ -212,24 +235,31 @@ export function ActivityGraph() {
       created_at: d.created_at
     }));
 
-    // Also include local focus execution logs if available
+    // Merge local deduplicated execution_logs (including Sleep & Bio-Telemetry) for that date
     try {
-      const activeUid = user.id;
-      const raw = localStorage.getItem(`quantum_exec_${activeUid}_${date}`) || localStorage.getItem(`quantum_exec_${date}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0 && combined.length === 0) {
-          parsed.forEach((_taskId: any, i: number) => {
-            combined.push({
-              id: `exec-${date}-${i}`,
-              action_type: `Focus Protocol Block #${i + 1}`,
-              pillar: 'Mind',
-              xp_earned: 25,
-              created_at: `${date}T12:00:00.000Z`
-            });
-          });
+      const execSources: any[] = [];
+      for (const k of Array.from(new Set([user?.id ? `quantum_profile_settings_${user.id}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]))) {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.execution_logs)) execSources.push(...parsed.execution_logs);
         }
       }
+      dedupeExecutionLogs(execSources)
+        .filter((l: any) => l?.date === date)
+        .forEach((l: any, i: number) => {
+          const title = l.title || 'Execution Log';
+          const already = combined.some(c => c.action_type.toLowerCase().includes(title.toLowerCase()));
+          if (!already) {
+            combined.push({
+              id: String(l.id || `exec-${date}-${i}`),
+              action_type: `${title}${l.duration_spent ? ` (${l.duration_spent}m)` : ''}`,
+              pillar: l.pillar || 'Health',
+              xp_earned: Number(l.xp_earned || 0),
+              created_at: l.ended_at || `${date}T12:00:00.000Z`,
+            });
+          }
+        });
     } catch {}
 
     // Strictly newest / latest on top
@@ -309,17 +339,9 @@ export function ActivityGraph() {
                 </div>
               </div>
 
-              {/* Responsive Scaling Wrapper */}
-              <div className="relative w-full overflow-hidden mt-2">
-                <div 
-                  className="origin-top-left transition-all duration-500 ease-out flex flex-col"
-                  style={{
-                    transform: typeof window !== 'undefined' && window.innerWidth < 768 
-                      ? `scale(${Math.max(0.45, (window.innerWidth - 48) / 840)})` 
-                      : 'none',
-                    width: typeof window !== 'undefined' && window.innerWidth < 768 ? '840px' : '100%'
-                  }}
-                >
+              {/* Responsive Scrollable Wrapper */}
+              <div ref={scrollRef} className="relative w-full overflow-x-auto scrollbar-thin scrollbar-thumb-white/10 mt-2 pb-2">
+                <div className="min-w-[680px] flex flex-col">
                   {/* Grid Layout */}
                   <div className="flex flex-col p-1">
                     {/* Month Labels aligned to columns */}
@@ -378,9 +400,6 @@ export function ActivityGraph() {
                     </div>
                   </div>
                 </div>
-                
-                {/* Responsive spacer based on scaling */}
-                <div className="md:hidden h-[130px] sm:h-[150px]" />
               </div>
 
               <div className="mt-2 md:mt-4 flex items-center justify-between px-1">

@@ -1,6 +1,15 @@
 import { getGeminiApiKey } from './aiService';
 import { supabase } from './supabaseClient';
-import { getLocalDateString, calculateScheduledDurationMins, computeProportionalTaskXp, getWindowOrSessionDurationSpent } from './utils';
+import {
+  getLocalDateString,
+  calculateScheduledDurationMins,
+  computeProportionalTaskXp,
+  getWindowOrSessionDurationSpent,
+  dedupeExecutionLogs,
+  buildExecutionLogId,
+  normalizeExecutionTaskId,
+  appendLocalActivityLog,
+} from './utils';
 import { syncHabitFromExternal } from './autoSync';
 import type { Pillar } from '../hooks/useProgression';
 import toast from 'react-hot-toast';
@@ -587,6 +596,7 @@ export async function executeAIResult(
     const xpCalc = computeProportionalTaskXp(maxAssigned, durationSpentMins, schedMins, isWknd && followWknd);
     const xpAward = xpCalc.totalXp;
 
+    const normBlockId = normalizeExecutionTaskId(blockId);
     const execKeys = [
       `quantum_exec_${userId}_${todayStr}`,
       `quantum_exec_default_${todayStr}`,
@@ -600,17 +610,31 @@ export async function executeAIResult(
       try {
         const raw = localStorage.getItem(key);
         let list: string[] = raw ? JSON.parse(raw) : [];
-        if (!list.map(String).includes(blockId)) list.push(blockId);
-        if (!list.map(String).includes(blockTitle)) list.push(blockTitle);
+        for (const val of [blockId, normBlockId, `tb-${normBlockId}`, blockTitle]) {
+          if (val && !list.map(String).includes(String(val))) list.push(String(val));
+        }
         localStorage.setItem(key, JSON.stringify(list));
       } catch {}
     }
+
+    try {
+      for (const owner of Array.from(new Set([userId, 'default'].filter(Boolean)))) {
+        const tlKey = `quantum_pulse_timeline_completions_${owner}`;
+        const rawTl = localStorage.getItem(tlKey);
+        const tlMap: Record<string, string[]> = rawTl ? JSON.parse(rawTl) : {};
+        for (const k of Array.from(new Set([blockId, normBlockId, `tb-${normBlockId}`].filter(Boolean)))) {
+          const prevDates = Array.isArray(tlMap[k]) ? tlMap[k] : [];
+          if (!prevDates.includes(todayStr)) tlMap[k] = [...prevDates, todayStr];
+        }
+        localStorage.setItem(tlKey, JSON.stringify(tlMap));
+      }
+    } catch {}
 
     await addXp(blockPillar, `AI Executed Block: ${blockTitle}`, xpAward);
 
     // Save execution log into profile settings so it immediately populates history & heatmap
     const logEntry = {
-      id: Math.random().toString(36).substring(2),
+      id: buildExecutionLogId('block', blockId, todayStr, `${bStart}-${bEnd}`),
       task_id: blockId,
       title: blockTitle,
       pillar: blockPillar,
@@ -633,13 +657,21 @@ export async function executeAIResult(
       const existingRaw = localStorage.getItem(localSettingsKey) || localStorage.getItem('quantum_profile_settings_default');
       let parsedSettings = existingRaw ? JSON.parse(existingRaw) : {};
       const localLogs = Array.isArray(parsedSettings.execution_logs) ? parsedSettings.execution_logs : [];
-      parsedSettings.execution_logs = [...localLogs, logEntry];
+      parsedSettings.execution_logs = dedupeExecutionLogs([...localLogs, logEntry]);
       localStorage.setItem(localSettingsKey, JSON.stringify(parsedSettings));
       localStorage.setItem('quantum_profile_settings_default', JSON.stringify(parsedSettings));
+      appendLocalActivityLog(userId, {
+        id: logEntry.id,
+        action_type: `AI Executed Block: ${blockTitle} (${durationSpentMins}m)`,
+        xp_earned: xpAward,
+        pillar: blockPillar,
+        created_at: logEntry.ended_at,
+      });
 
       await updateProfile({
         settings: parsedSettings
       });
+      window.dispatchEvent(new CustomEvent('quantum_execution_logs_updated', { detail: parsedSettings.execution_logs }));
     } catch (logErr) {
       console.warn('AI execution log sync warning:', logErr);
     }

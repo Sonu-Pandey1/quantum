@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { formatDistanceToNow, parseISO, format } from 'date-fns';
+import { dedupeExecutionLogs, readLocalActivityLogs } from '../lib/utils';
 
 export interface EngagementStats {
   currentLoginStreak: number;
@@ -44,16 +45,88 @@ export function useEngagement() {
     loading: true
   });
 
+  const buildMergedActivity = (remoteItems: RecentActivityItem[], uid?: string | null): RecentActivityItem[] => {
+    const map = new Map<string, RecentActivityItem>();
+    for (const r of remoteItems) {
+      map.set(r.id, r);
+    }
+
+    const cutoffMs = Date.now() - 15 * 24 * 60 * 60 * 1000;
+    const localItems = readLocalActivityLogs(uid);
+    for (const item of localItems) {
+      const ts = new Date(item.created_at).getTime();
+      if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+      // Skip if an identical-minute remote activity already exists for same action & pillar
+      const hasNearRemote = remoteItems.some(r =>
+        r.pillar === item.pillar &&
+        (r.type === item.action_type || item.action_type.includes(r.type) || r.type.includes(item.action_type)) &&
+        Math.abs(new Date(r.timestamp).getTime() - ts) < 60_000
+      );
+      if (!hasNearRemote && !map.has(item.id)) {
+        const [type, breakdown] = (item.action_type || '').split('|');
+        map.set(item.id, {
+          id: item.id,
+          type: type || 'Activity',
+          breakdown: breakdown || null,
+          pillar: item.pillar || 'Mind',
+          xp: Number(item.xp_earned || 0),
+          timestamp: item.created_at,
+          relativeTime: formatDistanceToNow(parseISO(item.created_at), { addSuffix: true }),
+        });
+      }
+    }
+
+    // Also ensure all execution_logs (including Sleep & Bio-Telemetry) appear in Engagement Activity Feed
+    const execSources: any[] = [];
+    for (const k of Array.from(new Set([uid ? `quantum_profile_settings_${uid}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]))) {
+      try {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.execution_logs)) execSources.push(...parsed.execution_logs);
+        }
+      } catch {}
+    }
+
+    for (const log of dedupeExecutionLogs(execSources)) {
+      const iso = log.ended_at || (log.date ? `${log.date}T12:00:00` : null);
+      if (!iso) continue;
+      const ts = new Date(iso).getTime();
+      if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+      const title = log.title || 'Execution Log';
+      const pillar = log.pillar || (/sleep|hydration|workout|mobility|bio/i.test(title) ? 'Health' : 'Mind');
+      const alreadyListed = Array.from(map.values()).some(v =>
+        v.id === String(log.id) ||
+        (v.pillar === pillar && (v.type.toLowerCase().includes(title.toLowerCase()) || title.toLowerCase().includes(v.type.toLowerCase())) && Math.abs(new Date(v.timestamp).getTime() - ts) < 120_000)
+      );
+      if (!alreadyListed) {
+        map.set(`exec-act-${log.id || `${log.task_id}_${log.date}`}`, {
+          id: `exec-act-${log.id || `${log.task_id}_${log.date}`}`,
+          type: `${title}${log.duration_spent ? ` (${log.duration_spent}m)` : ''}`,
+          breakdown: log.reason || null,
+          pillar,
+          xp: Number(log.xp_earned || 0),
+          timestamp: iso,
+          relativeTime: formatDistanceToNow(parseISO(iso), { addSuffix: true }),
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  };
+
   const fetchEngagementData = useCallback(async () => {
     if (!supabase) {
-      setStats(s => ({ ...s, loading: false }));
+      const localFeed = buildMergedActivity([], 'default');
+      setStats(s => ({ ...s, recentActivity: localFeed, totalActiveDays: Math.max(s.totalActiveDays, localFeed.length > 0 ? 1 : 0), loading: false }));
       return;
     }
 
     const { data: { session } } = await supabase.auth.getSession();
     const user = session?.user;
     if (!user) {
-      setStats(s => ({ ...s, loading: false }));
+      const localFeed = buildMergedActivity([], 'default');
+      setStats(s => ({ ...s, recentActivity: localFeed, totalActiveDays: Math.max(s.totalActiveDays, localFeed.length > 0 ? 1 : 0), loading: false }));
       return;
     }
 
@@ -97,7 +170,7 @@ export function useEngagement() {
           .range(0, ITEMS_PER_PAGE - 1)
       ]);
 
-      const recentActivity: RecentActivityItem[] = (activityRows || []).map(item => {
+      const remoteRecentActivity: RecentActivityItem[] = (activityRows || []).map(item => {
         const [type, breakdown] = (item.action_type || '').split('|');
         return {
           id: item.id,
@@ -109,6 +182,7 @@ export function useEngagement() {
           relativeTime: formatDistanceToNow(parseISO(item.created_at), { addSuffix: true }),
         };
       });
+      const recentActivity = buildMergedActivity(remoteRecentActivity, user.id);
 
       const todayStr = format(new Date(), 'yyyy-MM-dd');
       const effectiveStreak = profile?.streak_count ?? 0;
@@ -205,6 +279,15 @@ export function useEngagement() {
 
   useEffect(() => {
     fetchEngagementData();
+    const handleRefresh = () => {
+      fetchEngagementData();
+    };
+    window.addEventListener('quantum_activity_updated', handleRefresh);
+    window.addEventListener('quantum_execution_logs_updated', handleRefresh);
+    return () => {
+      window.removeEventListener('quantum_activity_updated', handleRefresh);
+      window.removeEventListener('quantum_execution_logs_updated', handleRefresh);
+    };
   }, [fetchEngagementData]);
 
   // Periodic update for relative timestamps

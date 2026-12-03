@@ -10,6 +10,7 @@ import { ActivityGraph } from '../components/ActivityGraph';
 import { useProgression } from '../hooks/useProgression';
 import { format, parseISO, isSameDay } from 'date-fns';
 import { ProgressAnalytics } from '../components/ProgressAnalytics';
+import { dedupeExecutionLogs } from '../lib/utils';
 
 export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => void }) {
   const { stats, refresh, loadMore } = useEngagement();
@@ -45,12 +46,14 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
       ? Math.min(100, Math.round((stats.currentLoginStreak / stats.totalLoginDays) * 100))
       : (stats.currentLoginStreak > 0 ? 100 : 0);
 
-  // Focus Session Calculations
-  const executionLogs = settings?.execution_logs || [];
-  
+  // Focus Session Calculations (deduped so legacy 3x bursts are collapsed cleanly)
+  const rawExecutionLogs = settings?.execution_logs || [];
+  const executionLogs = useMemo(() => dedupeExecutionLogs(rawExecutionLogs), [rawExecutionLogs]);
+
   // Real-time Day Tracker (auto-refreshes every 30s & on window focus)
   const [currentDateStr, setCurrentDateStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [focusScope, setFocusScope] = useState<'today' | 'all'>('today');
+  const [pillarFilter, setPillarFilter] = useState<'All' | 'Sleep' | 'Health' | 'Study' | 'Finance' | 'Mind'>('All');
 
   useEffect(() => {
     const checkDay = () => {
@@ -98,12 +101,23 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
   const scopeCompletedSessions = scopeExecutionLogs.filter((log: any) => log.status === 'completed').length;
   const scopeCompletionRate = scopeStartedSessions > 0 ? Math.round((scopeCompletedSessions / scopeStartedSessions) * 100) : 0;
 
-  // Today's attempted vs scheduled timetable tasks
+  // Today's attempted vs scheduled timetable tasks (handles -1 All-Days & local fallback)
   const todayDow = new Date().getDay();
   const todayAttemptedSessions = todayLogs.length;
-  const todayTimetableTasksCount = (settings?.timetable || []).filter((t: any) => {
+  const timetableListForCount = useMemo(() => {
+    if (Array.isArray(settings?.timetable) && settings.timetable.length > 0) return settings.timetable;
+    try {
+      const localRaw = localStorage.getItem('quantum_timetable_default');
+      if (localRaw) {
+        const parsed = JSON.parse(localRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return [];
+  }, [settings?.timetable]);
+  const todayTimetableTasksCount = timetableListForCount.filter((t: any) => {
     const d = t.dayOfWeek !== undefined ? t.dayOfWeek : t.day_of_week;
-    return d === undefined || d === todayDow;
+    return d === undefined || d === null || Number(d) === -1 || Number(d) === todayDow;
   }).length || 5;
 
   // Pillar time spent distribution (in minutes) for active scope
@@ -174,24 +188,32 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
 
   const aiInsights = generateAiInsights();
 
-  // Execution Logs sorted newest / latest on top
-  const sortedExecutionLogs = useMemo(() => {
-    return [...executionLogs].sort((a: any, b: any) => {
-      const timeA = new Date(a.ended_at || a.started_at || a.created_at || (a.date ? `${a.date}T00:00:00` : 0)).getTime();
-      const timeB = new Date(b.ended_at || b.started_at || b.created_at || (b.date ? `${b.date}T00:00:00` : 0)).getTime();
-      if (timeA !== timeB) return timeB - timeA;
-      const idA = typeof a.id === 'number' ? a.id : parseInt(String(a.id).replace(/\D/g, '') || '0', 10);
-      const idB = typeof b.id === 'number' ? b.id : parseInt(String(b.id).replace(/\D/g, '') || '0', 10);
-      return idB - idA;
-    });
-  }, [executionLogs]);
+  // Execution Logs sorted newest / latest on top & filtered by Pillar / Sleep
+  const matchesPillarFilter = (pillarVal: string | undefined, textVal: string | undefined, filter: typeof pillarFilter) => {
+    if (filter === 'All') return true;
+    if (filter === 'Sleep') return /sleep|circadian|wake check-in|rest protocol/i.test(textVal || '');
+    return (pillarVal || 'Mind') === filter;
+  };
 
-  // Recent Activity Feed sorted newest / latest on top
+  const sortedExecutionLogs = useMemo(() => {
+    return [...executionLogs]
+      .filter((log: any) => matchesPillarFilter(log.pillar, log.title, pillarFilter))
+      .sort((a: any, b: any) => {
+        const timeA = new Date(a.ended_at || a.started_at || a.created_at || (a.date ? `${a.date}T00:00:00` : 0)).getTime();
+        const timeB = new Date(b.ended_at || b.started_at || b.created_at || (b.date ? `${b.date}T00:00:00` : 0)).getTime();
+        if (timeA !== timeB) return timeB - timeA;
+        const idA = typeof a.id === 'number' ? a.id : parseInt(String(a.id).replace(/\D/g, '') || '0', 10);
+        const idB = typeof b.id === 'number' ? b.id : parseInt(String(b.id).replace(/\D/g, '') || '0', 10);
+        return idB - idA;
+      });
+  }, [executionLogs, pillarFilter]);
+
+  // Recent Activity Feed sorted newest / latest on top & filtered by Pillar / Sleep
   const sortedRecentActivity = useMemo(() => {
-    return [...stats.recentActivity].sort((a, b) => {
-      return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-    });
-  }, [stats.recentActivity]);
+    return [...stats.recentActivity]
+      .filter(act => matchesPillarFilter(act.pillar, `${act.type} ${act.breakdown || ''}`, pillarFilter))
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }, [stats.recentActivity, pillarFilter]);
 
   return (
     <motion.div
@@ -460,17 +482,39 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
 
           </div>
 
-          {/* Focus Execution Logs Feed */}
+          {/* Focus & Pillar Execution Logs Feed */}
           <div className="lg:col-span-12 space-y-3">
-            <h3 className="text-sm font-bold text-textMain uppercase tracking-widest flex items-center px-1">
-              <Clock size={15} className="mr-2 text-primary animate-pulse" /> Focus Protocol Execution Logs
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-1">
+              <h3 className="text-sm font-bold text-textMain uppercase tracking-widest flex items-center">
+                <Clock size={15} className="mr-2 text-primary animate-pulse" /> Execution, Sleep & Pillar Logs
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['All', 'Sleep', 'Health', 'Study', 'Finance', 'Mind'] as const).map(tab => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setPillarFilter(tab)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-all ${
+                      pillarFilter === tab
+                        ? tab === 'Sleep'
+                          ? 'bg-purple-500/20 text-purple-300 border-purple-400/40'
+                          : 'bg-primary/20 text-primary border-primary/40'
+                        : 'bg-white/[0.02] text-textMuted border-white/10 hover:text-textMain'
+                    }`}
+                  >
+                    {tab === 'Sleep' ? 'Sleep Logs' : tab}
+                  </button>
+                ))}
+              </div>
+            </div>
             
             <div className="glass-panel rounded-2xl border border-primary/5 overflow-hidden">
               <div className="max-h-72 overflow-y-auto scrollbar-thin scrollbar-thumb-surfaceHighlight">
-                {executionLogs.length === 0 ? (
+                {sortedExecutionLogs.length === 0 ? (
                   <div className="p-8 text-center text-textMuted text-xs uppercase tracking-wider">
-                    No active focus sessions logged yet. Log sessions in the Engine card to view focus logs.
+                    {executionLogs.length === 0
+                      ? 'No sessions or sleep logs recorded yet. Complete blocks in The Engine, Timeline, or Sleep & Health Tracker.'
+                      : `No ${pillarFilter} logs recorded yet.`}
                   </div>
                 ) : (
                   <table className="w-full border-collapse text-left text-xs">
@@ -489,7 +533,7 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
                         const dateStr = log.ended_at
                           ? format(parseISO(log.ended_at), 'MMM d, yyyy · h:mm a')
                           : log.date
-                          ? `${format(new Date(log.date), 'MMM d, yyyy')}${log.scheduled_start ? ` · ${log.scheduled_start}` : ''}`
+                          ? `${format(parseISO(log.date), 'MMM d, yyyy')}${log.scheduled_start ? ` · ${log.scheduled_start}` : ''}`
                           : 'Recent';
                         const isLatest = idx === 0;
                         return (
@@ -551,7 +595,7 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
 
             {stats.loading ? (
               <ListSkeleton count={6} />
-            ) : stats.recentActivity.length > 0 ? (
+            ) : sortedRecentActivity.length > 0 ? (
               <>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-4">
                   {sortedRecentActivity.map((act, idx) => (

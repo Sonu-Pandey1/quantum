@@ -10,7 +10,7 @@ import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabaseClient';
 import { generateBioMissions, isApiKeyConfigured } from '../lib/aiService';
-import { getLocalDateString, getPreviousLocalDateString } from '../lib/utils';
+import { getLocalDateString, getPreviousLocalDateString, buildExecutionLogId } from '../lib/utils';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { ResponsiveContainer, ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
@@ -428,8 +428,39 @@ export function TheLab() {
     }
 
     // Award Health XP directly
-    await addXp('Health', `Health Lab: ${mTitle.trim()}`, earnedXp);
-    toast.success(`🎉 Bio-Metric Logged! +${earnedXp} Health XP`);
+    const awardedHealthXp = await addXp('Health', `Health Lab: ${mTitle.trim()}`, earnedXp);
+
+    // Sync Sleep & Bio-Metric logs to Engagement Execution History under Health pillar
+    const durationMins = mCategory === 'sleep'
+      ? Math.max(30, Math.round(val * 60))
+      : mCategory === 'workout' || mCategory === 'protocol'
+      ? Math.max(5, Math.round(val))
+      : 10;
+
+    await appendExecutionLog({
+      id: mCategory === 'sleep'
+        ? buildExecutionLogId('sleep_daily', 'sleep', todayDateStr)
+        : mCategory === 'hydration' || mCategory === 'mass'
+        ? buildExecutionLogId('bio_daily', mCategory, todayDateStr)
+        : buildExecutionLogId('lab', mCategory, todayDateStr, String(Date.now())),
+      task_id: mCategory === 'sleep' ? 'sleep-recovery' : `lab-${mCategory}`,
+      title: mCategory === 'sleep' ? `Sleep Log: ${mTitle.trim()} (${val}h)` : `Health Lab: ${mTitle.trim()}`,
+      pillar: 'Health',
+      scheduled_start: mCategory === 'sleep' ? '23:00' : '00:00',
+      scheduled_end: mCategory === 'sleep' ? '06:30' : '00:15',
+      scheduled_duration: mCategory === 'sleep' ? 480 : durationMins,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent: durationMins,
+      status: 'completed',
+      reason: `Logged in Health Lab (${val} ${mUnit.trim() || 'units'})`,
+      xp_base: awardedHealthXp,
+      xp_max_assigned: earnedXp,
+      xp_earned: awardedHealthXp,
+      date: todayDateStr,
+    });
+
+    toast.success(`🎉 Bio-Metric Logged! +${awardedHealthXp} Health XP`);
 
     setMTitle('');
     setMValue('');
@@ -484,9 +515,45 @@ export function TheLab() {
     if (xpToAward > 0) {
       audio.playSuccess();
       const earned = await addXp('Health', `Hydration logged (+${liters}L)`, xpToAward);
+      await appendExecutionLog({
+        id: buildExecutionLogId('bio_daily', 'hydration', todayDateStr),
+        task_id: 'bio-hydration',
+        title: `Hydration Intake (${nextWater.toFixed(1)}L)`,
+        pillar: 'Health',
+        scheduled_start: '00:00',
+        scheduled_end: '00:15',
+        scheduled_duration: 15,
+        started_at: new Date().toISOString(),
+        ended_at: new Date().toISOString(),
+        duration_spent: 10,
+        status: nextWater >= metrics.waterGoalL ? 'completed' : 'left_midway',
+        reason: `Daily hydration reached ${nextWater.toFixed(1)}L`,
+        xp_base: earned,
+        xp_max_assigned: 40,
+        xp_earned: earned,
+        date: todayDateStr,
+      });
       toast.success(`💧 +${liters}L Water logged (${nextWater}L)! +${earned} Health XP`);
     } else {
       audio.playClick();
+      await appendExecutionLog({
+        id: buildExecutionLogId('bio_daily', 'hydration', todayDateStr),
+        task_id: 'bio-hydration',
+        title: `Hydration Intake (${nextWater.toFixed(1)}L)`,
+        pillar: 'Health',
+        scheduled_start: '00:00',
+        scheduled_end: '00:15',
+        scheduled_duration: 15,
+        started_at: new Date().toISOString(),
+        ended_at: new Date().toISOString(),
+        duration_spent: 10,
+        status: nextWater >= metrics.waterGoalL ? 'completed' : 'left_midway',
+        reason: `Daily hydration reached ${nextWater.toFixed(1)}L`,
+        xp_base: 0,
+        xp_max_assigned: 40,
+        xp_earned: 0,
+        date: todayDateStr,
+      });
       toast.success(`💧 +${liters}L Water logged (${nextWater}L today)`);
     }
   };

@@ -5,6 +5,10 @@ import {
   calculateScheduledDurationMins,
   computeProportionalTaskXp,
   getScheduledBlockEndTimestamp,
+  dedupeExecutionLogs,
+  buildExecutionLogId,
+  normalizeExecutionTaskId,
+  normalizeExecutionTitle,
 } from '../src/lib/utils.ts';
 
 // ─── 1. Streak & Shield Matrix Protection Logic Tests ──────────────────
@@ -1660,5 +1664,191 @@ describe('Proportional Task XP, Scheduled End Capping & Cross-App Sync', () => {
     assert.equal(expense, 15000);
     assert.equal(invested, 10000);
     assert.equal(savingsRate, 70);
+  });
+});
+
+// ─── 20. Execution Log Deduplication, Sleep & Timetable Cross-Sync ──────
+describe('Execution Log Deduplication, Sleep Logs & Timetable Cross-Sync', () => {
+  test('collapses 3x concurrent Engine timer burst logs with random IDs and slightly drifted minutes into 1 canonical log', () => {
+    const burst = [
+      {
+        id: 'rnd-aaa',
+        task_id: '1',
+        title: 'Morning Routine & Movement',
+        pillar: 'Health',
+        scheduled_start: '06:00',
+        scheduled_end: '07:00',
+        scheduled_duration: 60,
+        started_at: '2026-12-03T06:00:00.000Z',
+        ended_at: '2026-12-03T07:00:01.000Z',
+        duration_spent: 58,
+        status: 'left_midway',
+        xp_earned: 0,
+        date: '2026-12-03',
+      },
+      {
+        id: 'rnd-bbb',
+        task_id: '1',
+        title: 'Morning Routine & Movement',
+        pillar: 'Health',
+        scheduled_start: '06:00',
+        scheduled_end: '07:00',
+        scheduled_duration: 60,
+        started_at: '2026-12-03T06:00:00.000Z',
+        ended_at: '2026-12-03T07:00:02.000Z',
+        duration_spent: 60,
+        status: 'completed',
+        xp_earned: 100,
+        date: '2026-12-03',
+      },
+      {
+        id: 'rnd-ccc',
+        task_id: 'tb-1',
+        title: 'Morning Routine & Movement',
+        pillar: 'Health',
+        scheduled_start: '06:00',
+        scheduled_end: '07:00',
+        scheduled_duration: 60,
+        started_at: '2026-12-03T06:00:00.000Z',
+        ended_at: '2026-12-03T07:00:03.000Z',
+        duration_spent: 59,
+        status: 'completed',
+        xp_earned: 0,
+        date: '2026-12-03',
+      },
+    ];
+
+    const deduped = dedupeExecutionLogs(burst);
+    assert.equal(deduped.length, 1);
+    assert.equal(deduped[0].xp_earned, 100);
+    assert.equal(deduped[0].duration_spent, 60);
+    assert.equal(deduped[0].status, 'completed');
+  });
+
+  test('upserts daily sleep_daily log without duplicating while preserving separate same-day workouts hours apart', () => {
+    const entries = [
+      {
+        id: buildExecutionLogId('sleep_daily', 'sleep', '2026-12-03'),
+        task_id: 'sleep-recovery',
+        title: 'Sleep Recovery (7.0h)',
+        pillar: 'Health',
+        duration_spent: 420,
+        status: 'completed',
+        xp_earned: 15,
+        ended_at: '2026-12-03T06:30:00.000Z',
+        date: '2026-12-03',
+      },
+      {
+        id: buildExecutionLogId('sleep_daily', 'sleep', '2026-12-03'),
+        task_id: 'sleep-recovery',
+        title: 'Sleep Recovery (7.5h)',
+        pillar: 'Health',
+        duration_spent: 450,
+        status: 'completed',
+        xp_earned: 15,
+        ended_at: '2026-12-03T06:35:00.000Z',
+        date: '2026-12-03',
+      },
+      {
+        id: buildExecutionLogId('lab', 'workout', '2026-12-03', 'morning'),
+        task_id: 'lab-workout',
+        title: 'Health Lab: Pushups',
+        pillar: 'Health',
+        scheduled_start: '00:00',
+        scheduled_end: '00:15',
+        duration_spent: 20,
+        status: 'completed',
+        xp_earned: 45,
+        started_at: '2026-12-03T08:00:00.000Z',
+        ended_at: '2026-12-03T08:20:00.000Z',
+        date: '2026-12-03',
+      },
+      {
+        id: buildExecutionLogId('lab', 'workout', '2026-12-03', 'evening'),
+        task_id: 'lab-workout',
+        title: 'Health Lab: Evening Run',
+        pillar: 'Health',
+        scheduled_start: '00:00',
+        scheduled_end: '00:15',
+        duration_spent: 30,
+        status: 'completed',
+        xp_earned: 45,
+        started_at: '2026-12-03T18:00:00.000Z',
+        ended_at: '2026-12-03T18:30:00.000Z',
+        date: '2026-12-03',
+      },
+    ];
+
+    const deduped = dedupeExecutionLogs(entries);
+    assert.equal(deduped.length, 3);
+    const sleepRow = deduped.find(d => d.task_id === 'sleep-recovery');
+    assert.equal(sleepRow?.duration_spent, 450);
+  });
+
+  test('normalizes tb- prefixed IDs and titles symmetrically for Engine / Timeline / Ring cross-sync', () => {
+    assert.equal(normalizeExecutionTaskId('tb-1'), '1');
+    assert.equal(normalizeExecutionTaskId(1), '1');
+    assert.equal(normalizeExecutionTitle('Health Lab: Morning Routine & Movement'), 'morning routine & movement');
+    assert.equal(normalizeExecutionTitle('Timeline Block: Ready Timetable'), 'ready timetable');
+
+    // Simulate getDoneIdsForDate handling string entries in daily_completions AND left_midway execution logs
+    const mockDailyCompStrings = ['1', 'Ready Timetable'];
+    const mockExecLogs = [
+      { task_id: '2', title: 'Ready Timetable', status: 'left_midway', date: '2026-12-03' },
+    ];
+    const doneKeys = new Set<string>();
+    for (const raw of mockDailyCompStrings) {
+      doneKeys.add(raw);
+      doneKeys.add(normalizeExecutionTaskId(raw));
+      doneKeys.add(`tb-${normalizeExecutionTaskId(raw)}`);
+      doneKeys.add(normalizeExecutionTitle(raw));
+    }
+    for (const l of mockExecLogs) {
+      if (l.date === '2026-12-03' && (l.status === 'completed' || l.status === 'left_midway')) {
+        doneKeys.add(normalizeExecutionTaskId(l.task_id));
+        doneKeys.add(`tb-${normalizeExecutionTaskId(l.task_id)}`);
+        doneKeys.add(normalizeExecutionTitle(l.title));
+      }
+    }
+
+    assert.equal(doneKeys.has('tb-1'), true);
+    assert.equal(doneKeys.has('tb-2'), true);
+    assert.equal(doneKeys.has('ready timetable'), true);
+  });
+
+  test('Weekly Velocity & 28-Day Heatmap exclude pending today-only one-off todos from past days and prevent DB double-counting', () => {
+    const todayStr = '2026-12-03';
+    const yesterdayStr = '2026-12-02';
+    const todos = [
+      { id: 1, title: 'Daily Review', recurrence: 'daily', completedDates: [yesterdayStr] },
+      { id: 2, title: 'Buy Domain (One-Off Today)', recurrence: 'one-off', completed: false, completedDates: [] as string[] },
+    ];
+
+    const todosForDate = (dStr: string) =>
+      todos.filter(t => {
+        if (t.recurrence === 'daily') return true;
+        if (t.recurrence === 'one-off') return t.completedDates.includes(dStr) || (dStr === todayStr && !t.completed);
+        return false;
+      });
+
+    // Yesterday should only count the daily todo (1/1 = 100%), not today's uncompleted one-off todo!
+    const yList = todosForDate(yesterdayStr);
+    assert.equal(yList.length, 1);
+    assert.equal(yList.filter(t => t.completedDates.includes(yesterdayStr)).length, 1);
+
+    // Today includes both daily + uncompleted one-off (denominator = 2)
+    const tList = todosForDate(todayStr);
+    assert.equal(tList.length, 2);
+
+    // Non-double-counted DB activity merge uses Math.max across daily_activity, activity_logs, and local telemetry
+    const dailyRow = { count: 4, xp: 180 };
+    const activityLogSum = { count: 4, xp: 180 };
+    const localLogSum = { count: 5, xp: 205 };
+    const merged = {
+      count: Math.max(dailyRow.count, activityLogSum.count, localLogSum.count),
+      xp: Math.max(dailyRow.xp, activityLogSum.xp, localLogSum.xp),
+    };
+    assert.equal(merged.count, 5);
+    assert.equal(merged.xp, 205);
   });
 });

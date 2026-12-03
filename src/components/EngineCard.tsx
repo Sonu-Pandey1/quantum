@@ -6,10 +6,20 @@ import { notifier } from '../lib/notifications';
 import { supabase } from '../lib/supabaseClient';
 import { useProgression } from '../hooks/useProgression';
 import { Skeleton } from './Skeleton';
-import { cn, getLocalDateString, calculateScheduledDurationMins, computeProportionalTaskXp, getScheduledBlockEndTimestamp } from '../lib/utils';
+import {
+  cn,
+  getLocalDateString,
+  calculateScheduledDurationMins,
+  computeProportionalTaskXp,
+  getScheduledBlockEndTimestamp,
+  buildExecutionLogId,
+  normalizeExecutionTaskId,
+  normalizeExecutionTitle,
+} from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
 import toast from 'react-hot-toast';
 
+const inFlightSessionCompletions = new Set<string>();
 
 // Types
 export interface Task {
@@ -185,7 +195,7 @@ export function getTimeGreeting(): { text: string; icon: string; phase: string }
 }
 
 export function EngineCard() {
-  const { state: progressionState, updateProfile, claimTimetableTaskXp, appendExecutionLog } = useProgression();
+  const { state: progressionState, loading: progressionLoading, updateProfile, claimTimetableTaskXp, appendExecutionLog } = useProgression();
   const [currentTime, setCurrentTime] = useState(new Date());
   const [activeTask, setActiveTask] = useState<Task | null>(null);
 
@@ -214,6 +224,11 @@ export function EngineCard() {
   const sessionTaskIdRef = useRef(sessionTaskId);
   const sessionTaskTitleRef = useRef(sessionTaskTitle);
   const elapsedSecondsRef = useRef(elapsedSeconds);
+  const isAutoCompletingRef = useRef(false);
+  const isReconcilingRef = useRef(false);
+  const isProgressionLoadingRef = useRef(Boolean(progressionLoading));
+
+  useEffect(() => { isProgressionLoadingRef.current = Boolean(progressionLoading); }, [progressionLoading]);
 
   useEffect(() => { isSessionActiveRef.current = isSessionActive; }, [isSessionActive]);
   useEffect(() => { sessionStartTimeRef.current = sessionStartTime; }, [sessionStartTime]);
@@ -695,7 +710,7 @@ export function EngineCard() {
     }
 
     const logEntry = {
-      id: Math.random().toString(36).substring(2),
+      id: buildExecutionLogId('block', prevTask.id, logDateStr, prevSessionStartTime),
       task_id: String(prevTask.id),
       title: prevTask.title,
       pillar: (prevTask as any).pillar || 'Mind',
@@ -716,6 +731,33 @@ export function EngineCard() {
     await appendExecutionLog(logEntry);
     await syncCompletionArtifacts(prevTask, activeUid, logDateStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
 
+    // Mirror completion across all UI storage keys (id, tb-id, displayName & default) so Home crosses off immediately
+    try {
+      const stringId = String(prevTask.id);
+      const normId = normalizeExecutionTaskId(stringId);
+      const extraOwners = Array.from(new Set([activeUid, progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
+      for (const owner of extraOwners) {
+        const tlKey = `quantum_pulse_timeline_completions_${owner}`;
+        const tlRaw = localStorage.getItem(tlKey);
+        const tlMap: Record<string, string[]> = tlRaw ? JSON.parse(tlRaw) : {};
+        for (const k of Array.from(new Set([stringId, `tb-${normId}`, normId].filter(Boolean)))) {
+          const prevDates = Array.isArray(tlMap[k]) ? tlMap[k] : [];
+          if (!prevDates.includes(logDateStr)) tlMap[k] = [...prevDates, logDateStr];
+        }
+        localStorage.setItem(tlKey, JSON.stringify(tlMap));
+
+        const compKey = `quantum_daily_completions_${owner}_${logDateStr}`;
+        const compRaw = localStorage.getItem(compKey);
+        const compList: string[] = compRaw ? JSON.parse(compRaw) : [];
+        for (const idVal of [stringId, `tb-${normId}`, normId, prevTask.title]) {
+          if (idVal && !compList.map(String).includes(String(idVal))) compList.push(String(idVal));
+        }
+        localStorage.setItem(compKey, JSON.stringify(compList));
+      }
+      window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+      window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
+    } catch {}
+
     const activeSessionKey = `quantum_active_session_${activeUid}`;
     localStorage.removeItem(activeSessionKey);
     localStorage.removeItem(`quantum_active_session_default`);
@@ -735,13 +777,13 @@ export function EngineCard() {
       await supabase.from('executions').insert([payload]);
 
       try {
-        await supabase.from('daily_completions').insert([{
+        await supabase.from('daily_completions').upsert([{
           user_id: activeUid,
           date: logDateStr,
           task_id: String(prevTask.id),
           completed: true,
           completed_at: new Date().toISOString()
-        }]);
+        }], { onConflict: 'user_id,date,task_id' });
       } catch (e) {
         console.error("Failed to sync to daily_completions:", e);
       }
@@ -751,10 +793,50 @@ export function EngineCard() {
     setTimeout(() => setShowCheckmark(false), 2000);
   };
 
-  const autoCompletePreviousTaskRef = useRef(autoCompletePreviousTask);
+  const runLockedAutoComplete = useCallback(async (
+    prevTaskId: string | number,
+    prevSessionStartTime: string,
+    durationSeconds: number,
+    restoredSessionObj?: any
+  ) => {
+    if (isProgressionLoadingRef.current) return;
+    const owner = userId || 'default';
+    const normId = normalizeExecutionTaskId(prevTaskId);
+    const lockKey = `${owner}:${normId}:${prevSessionStartTime}`;
+    if (isAutoCompletingRef.current || inFlightSessionCompletions.has(lockKey)) {
+      return;
+    }
+
+    isAutoCompletingRef.current = true;
+    inFlightSessionCompletions.add(lockKey);
+    // Clear active refs & session storage synchronously BEFORE any await so 1s timer & focus hooks cannot re-fire
+    isSessionActiveRef.current = false;
+    sessionTaskIdRef.current = null;
+    sessionStartTimeRef.current = null;
+    sessionTaskTitleRef.current = '';
+    elapsedSecondsRef.current = 0;
+    setIsSessionActive(false);
+    setSessionStartTime(null);
+    setSessionTaskId(null);
+    setSessionTaskTitle('');
+    setElapsedSeconds(0);
+    try {
+      localStorage.removeItem(`quantum_active_session_${owner}`);
+      localStorage.removeItem('quantum_active_session_default');
+    } catch {}
+
+    try {
+      await autoCompletePreviousTask(prevTaskId, prevSessionStartTime, durationSeconds, restoredSessionObj);
+    } finally {
+      isAutoCompletingRef.current = false;
+      inFlightSessionCompletions.delete(lockKey);
+    }
+  }, [autoCompletePreviousTask, userId]);
+
+  const autoCompletePreviousTaskRef = useRef(runLockedAutoComplete);
   useEffect(() => {
-    autoCompletePreviousTaskRef.current = autoCompletePreviousTask;
-  }, [autoCompletePreviousTask]);
+    autoCompletePreviousTaskRef.current = runLockedAutoComplete;
+  }, [runLockedAutoComplete]);
 
 
   // Time loop
@@ -863,18 +945,32 @@ export function EngineCard() {
 
   // Background Session Reconciliation on Tab Focus / App Re-open
   const checkAndReconcileActiveSession = useCallback(async () => {
-    const todayStr = getTodayString();
-    let uid: string = userId || 'default';
-    if (supabase && uid === 'default') {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) uid = session.user.id;
-    }
-
-    const activeSessionKey = `quantum_active_session_${uid}`;
-    const savedSessionStr = localStorage.getItem(activeSessionKey);
-    if (!savedSessionStr) return;
-
+    if (progressionLoading || isReconcilingRef.current || isAutoCompletingRef.current) return;
+    isReconcilingRef.current = true;
     try {
+      const todayStr = getTodayString();
+      let uid: string = userId || 'default';
+      if (supabase && uid === 'default') {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session?.user) uid = session.user.id;
+      }
+
+      const candidateKeys = Array.from(new Set([
+        `quantum_active_session_${uid}`,
+        'quantum_active_session_default'
+      ]));
+      let activeSessionKey = candidateKeys[0];
+      let savedSessionStr: string | null = null;
+      for (const k of candidateKeys) {
+        const val = localStorage.getItem(k);
+        if (val) {
+          activeSessionKey = k;
+          savedSessionStr = val;
+          break;
+        }
+      }
+      if (!savedSessionStr) return;
+
       const savedSession = JSON.parse(savedSessionStr);
       const sessionStartDate = savedSession.date;
 
@@ -925,8 +1021,10 @@ export function EngineCard() {
       }
     } catch (e) {
       console.error("Failed to reconcile active session", e);
+    } finally {
+      isReconcilingRef.current = false;
     }
-  }, [userId, schedule]);
+  }, [userId, schedule, progressionLoading, progressionState?.displayName, progressionState?.settings?.timetable]);
 
   useEffect(() => {
     checkAndReconcileActiveSession();
@@ -937,13 +1035,38 @@ export function EngineCard() {
       }
     };
 
+    const handleExternalTimetableUpdate = () => {
+      const todayStr = getTodayString();
+      const owners = Array.from(new Set([userId || 'default', progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
+      const merged: string[] = [];
+      for (const owner of owners) {
+        try {
+          const raw = localStorage.getItem(`quantum_exec_${owner}_${todayStr}`);
+          if (raw) {
+            const list = JSON.parse(raw);
+            if (Array.isArray(list)) merged.push(...list.map(String));
+          }
+          const compRaw = localStorage.getItem(`quantum_daily_completions_${owner}_${todayStr}`);
+          if (compRaw) {
+            const list = JSON.parse(compRaw);
+            if (Array.isArray(list)) merged.push(...list.map(String));
+          }
+        } catch {}
+      }
+      if (merged.length > 0) {
+        setExecutedTaskIds(prev => Array.from(new Set([...prev.map(String), ...merged])));
+      }
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('quantum_timetable_updated', handleExternalTimetableUpdate);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('quantum_timetable_updated', handleExternalTimetableUpdate);
     };
-  }, [checkAndReconcileActiveSession]);
+  }, [checkAndReconcileActiveSession, userId, progressionState?.displayName]);
 
 
   const handleToggleWeekendFollow = async (val: boolean) => {
@@ -998,7 +1121,24 @@ export function EngineCard() {
     }
   }, [activeTask, userId]);
 
-  const isCompleted = activeTask ? executedTaskIds.some(id => String(id) === String(activeTask.id)) : false;
+  const todayForExec = getTodayString();
+  const activeExecLogsToday = Array.isArray(progressionState?.settings?.execution_logs)
+    ? progressionState.settings.execution_logs.filter((l: any) => l?.date === todayForExec && (l?.status === 'completed' || l?.status === 'left_midway'))
+    : [];
+  const isCompleted = activeTask
+    ? executedTaskIds.some(id => {
+        const sId = String(id);
+        return (
+          sId === String(activeTask.id) ||
+          normalizeExecutionTaskId(sId) === normalizeExecutionTaskId(activeTask.id) ||
+          normalizeExecutionTitle(sId) === normalizeExecutionTitle(activeTask.title)
+        );
+      }) || activeExecLogsToday.some((l: any) => {
+        const nTask = normalizeExecutionTaskId(l.task_id);
+        const nActive = normalizeExecutionTaskId(activeTask.id);
+        return (nTask && nActive && nTask === nActive) || (l.title && normalizeExecutionTitle(l.title) === normalizeExecutionTitle(activeTask.title));
+      })
+    : false;
 
   // Reminders for starting the task
   useEffect(() => {
@@ -1080,134 +1220,175 @@ export function EngineCard() {
       return;
     }
 
-    // 1. Base assigned XP for task target
-    let maxAssignedXp = 60;
-    const tTarget = (activeTask as any).task_target;
-    if (tTarget === 'High') maxAssignedXp = 100;
-    else if (tTarget === 'Medium') maxAssignedXp = 60;
-    else if (tTarget === 'Low') maxAssignedXp = 40;
-
-    // Calculate duration in minutes
-    const tStart = (activeTask as any).start || (activeTask as any).timeStart;
-    const tEnd = (activeTask as any).end || (activeTask as any).timeEnd;
-    const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((activeTask as any).duration_minutes || (activeTask as any).duration || 45));
-    const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
-
-    const todayDow = new Date().getDay();
-    const isWknd = todayDow === 0 || todayDow === 6;
-    const xpCalc = computeProportionalTaskXp(
-      maxAssignedXp,
-      durationSpent,
-      scheduledDuration,
-      isWknd && followWeekendTimetable
-    );
-    const { baseEarnedXp, weekendBonus, totalXp: claimInputXp, pct: timePct } = xpCalc;
-
-    audio.playSuccess();
-
-    // 2. Claim Timetable XP (Proportional Base Task + optional Weekend 2x)
-    const { awarded, xpEarned } = await claimTimetableTaskXp(
-      String(activeTask.id),
-      (activeTask as any).pillar || 'Mind',
-      `Routine Task: ${activeTask.title}`,
-      claimInputXp
-    );
-
-    const todayStr = getTodayString();
-    
-    // Retrieve correct active user ID directly to avoid stale state bugs
     let activeUid = userId || 'default';
     if (supabase && activeUid === 'default') {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) activeUid = session.user.id;
     }
 
-    if (awarded) {
-      const parts = [`Time: ${durationSpent}/${scheduledDuration}m (${timePct}%)`, `Base: ${baseEarnedXp}/${maxAssignedXp} XP`];
-      if (weekendBonus > 0) parts.push(`Weekend 2x: +${weekendBonus} XP`);
+    const todayStr = getTodayString();
+    const activeStartIso = sessionStartTime || new Date().toISOString();
+    const lockKey = `${activeUid}:${normalizeExecutionTaskId(activeTask.id)}:${activeStartIso}`;
+    if (isAutoCompletingRef.current || inFlightSessionCompletions.has(lockKey)) return;
+    isAutoCompletingRef.current = true;
+    inFlightSessionCompletions.add(lockKey);
 
-      import('react-hot-toast').then(({ default: toast }) => {
-        toast.success(`🎉 Protocol Complete! +${xpEarned} XP Total\n${parts.join(' | ')}`, {
-          duration: 6000,
-        });
-      });
+    isSessionActiveRef.current = false;
+    sessionTaskIdRef.current = null;
+    sessionStartTimeRef.current = null;
+    sessionTaskTitleRef.current = '';
+    elapsedSecondsRef.current = 0;
 
-      notifier.send(
-        "Protocol Completed",
-        `+${xpEarned} XP earned for ${activeTask.title}! (${parts.join(' | ')})`,
-        { tag: 'task-complete', playSound: true, vibrate: true }
-      );
-    }
-
-    // 3. Log detailed session safely without overwriting settings
-    const logEntry = {
-      id: Math.random().toString(36).substring(2),
-      task_id: String(activeTask.id),
-      title: activeTask.title,
-      pillar: (activeTask as any).pillar || 'Mind',
-      scheduled_start: activeTask.start,
-      scheduled_end: activeTask.end,
-      scheduled_duration: scheduledDuration,
-      started_at: sessionStartTime || new Date().toISOString(),
-      ended_at: new Date().toISOString(),
-      duration_spent: durationSpent,
-      status: endStatus,
-      reason: endReason.trim(),
-      xp_base: baseEarnedXp,
-      xp_max_assigned: maxAssignedXp,
-      xp_earned: awarded ? xpEarned : 0,
-      date: todayStr
-    };
-
-    await appendExecutionLog(logEntry);
-    await syncCompletionArtifacts(activeTask, activeUid, todayStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
-
-    // Clear active session
+    // Clear active session immediately to block concurrent timer/focus auto-complete races
     const activeSessionKey = `quantum_active_session_${activeUid}`;
     localStorage.removeItem(activeSessionKey);
+    localStorage.removeItem('quantum_active_session_default');
 
-    setIsSessionActive(false);
-    setSessionStartTime(null);
-    setSessionTaskId(null);
-    setSessionTaskTitle('');
-    setElapsedSeconds(0);
-    setShowEndModal(false);
-    setEndReason('');
-    setEndError('');
+    try {
+      // 1. Base assigned XP for task target
+      let maxAssignedXp = 60;
+      const tTarget = (activeTask as any).task_target;
+      if (tTarget === 'High') maxAssignedXp = 100;
+      else if (tTarget === 'Medium') maxAssignedXp = 60;
+      else if (tTarget === 'Low') maxAssignedXp = 40;
 
-    // Supabase Sync
-    if (supabase && activeUid !== 'default') {
-      const payload: any = {
+      // Calculate duration in minutes
+      const tStart = (activeTask as any).start || (activeTask as any).timeStart;
+      const tEnd = (activeTask as any).end || (activeTask as any).timeEnd;
+      const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((activeTask as any).duration_minutes || (activeTask as any).duration || 45));
+      const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
+
+      const todayDow = new Date().getDay();
+      const isWknd = todayDow === 0 || todayDow === 6;
+      const xpCalc = computeProportionalTaskXp(
+        maxAssignedXp,
+        durationSpent,
+        scheduledDuration,
+        isWknd && followWeekendTimetable
+      );
+      const { baseEarnedXp, weekendBonus, totalXp: claimInputXp, pct: timePct } = xpCalc;
+
+      audio.playSuccess();
+
+      // 2. Claim Timetable XP (Proportional Base Task + optional Weekend 2x)
+      const { awarded, xpEarned } = await claimTimetableTaskXp(
+        String(activeTask.id),
+        (activeTask as any).pillar || 'Mind',
+        `Routine Task: ${activeTask.title}`,
+        claimInputXp
+      );
+
+      if (awarded) {
+        const parts = [`Time: ${durationSpent}/${scheduledDuration}m (${timePct}%)`, `Base: ${baseEarnedXp}/${maxAssignedXp} XP`];
+        if (weekendBonus > 0) parts.push(`Weekend 2x: +${weekendBonus} XP`);
+
+        import('react-hot-toast').then(({ default: toast }) => {
+          toast.success(`🎉 Protocol Complete! +${xpEarned} XP Total\n${parts.join(' | ')}`, {
+            duration: 6000,
+          });
+        });
+
+        notifier.send(
+          "Protocol Completed",
+          `+${xpEarned} XP earned for ${activeTask.title}! (${parts.join(' | ')})`,
+          { tag: 'task-complete', playSound: true, vibrate: true }
+        );
+      }
+
+      // 3. Log detailed session safely without overwriting settings
+      const logEntry = {
+        id: buildExecutionLogId('block', activeTask.id, todayStr, activeStartIso),
         task_id: String(activeTask.id),
-        date_string: todayStr,
-        user_id: activeUid
+        title: activeTask.title,
+        pillar: (activeTask as any).pillar || 'Mind',
+        scheduled_start: activeTask.start,
+        scheduled_end: activeTask.end,
+        scheduled_duration: scheduledDuration,
+        started_at: activeStartIso,
+        ended_at: new Date().toISOString(),
+        duration_spent: durationSpent,
+        status: endStatus,
+        reason: endReason.trim(),
+        xp_base: baseEarnedXp,
+        xp_max_assigned: maxAssignedXp,
+        xp_earned: awarded ? xpEarned : 0,
+        date: todayStr
       };
-      console.log("[EngineCard] Syncing execution to Supabase with payload:", payload);
-      
-      const { error: execErr } = await supabase.from('executions').insert([payload]);
-      if (execErr) {
-        console.error("[EngineCard] Supabase executions sync failed:", execErr);
-      }
 
-      // Sync to daily_completions too so it shows done on TimetableHub!
+      await appendExecutionLog(logEntry);
+      await syncCompletionArtifacts(activeTask, activeUid, todayStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
+
+      // Mirror completion across all UI storage keys (id, tb-id, displayName & default) so Home crosses off immediately
       try {
-        const { error: compErr } = await supabase.from('daily_completions').insert([{
-          user_id: activeUid,
-          date: todayStr,
-          task_id: String(activeTask.id),
-          completed: true,
-          completed_at: new Date().toISOString()
-        }]);
-        if (compErr) {
-          console.error("[EngineCard] Supabase daily_completions sync failed:", compErr);
-        }
-      } catch (e) {
-        console.error("Failed to sync to daily_completions:", e);
-      }
-    }
+        const stringId = String(activeTask.id);
+        const normId = normalizeExecutionTaskId(stringId);
+        const extraOwners = Array.from(new Set([activeUid, progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
+        for (const owner of extraOwners) {
+          const tlKey = `quantum_pulse_timeline_completions_${owner}`;
+          const tlRaw = localStorage.getItem(tlKey);
+          const tlMap: Record<string, string[]> = tlRaw ? JSON.parse(tlRaw) : {};
+          for (const k of Array.from(new Set([stringId, `tb-${normId}`, normId].filter(Boolean)))) {
+            const prevDates = Array.isArray(tlMap[k]) ? tlMap[k] : [];
+            if (!prevDates.includes(todayStr)) tlMap[k] = [...prevDates, todayStr];
+          }
+          localStorage.setItem(tlKey, JSON.stringify(tlMap));
 
-    setShowCheckmark(true);
-    setTimeout(() => setShowCheckmark(false), 2000);
+          const compKey = `quantum_daily_completions_${owner}_${todayStr}`;
+          const compRaw = localStorage.getItem(compKey);
+          const compList: string[] = compRaw ? JSON.parse(compRaw) : [];
+          for (const idVal of [stringId, `tb-${normId}`, normId, activeTask.title]) {
+            if (idVal && !compList.map(String).includes(String(idVal))) compList.push(String(idVal));
+          }
+          localStorage.setItem(compKey, JSON.stringify(compList));
+        }
+        window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+        window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
+      } catch {}
+
+      setIsSessionActive(false);
+      setSessionStartTime(null);
+      setSessionTaskId(null);
+      setSessionTaskTitle('');
+      setElapsedSeconds(0);
+      setShowEndModal(false);
+      setEndReason('');
+      setEndError('');
+
+      // Supabase Sync
+      if (supabase && activeUid !== 'default') {
+        const payload: any = {
+          task_id: String(activeTask.id),
+          date_string: todayStr,
+          user_id: activeUid
+        };
+        const { error: execErr } = await supabase.from('executions').insert([payload]);
+        if (execErr) {
+          console.error("[EngineCard] Supabase executions sync failed:", execErr);
+        }
+
+        // Sync to daily_completions too so it shows done on TimetableHub!
+        try {
+          const { error: compErr } = await supabase.from('daily_completions').upsert([{
+            user_id: activeUid,
+            date: todayStr,
+            task_id: String(activeTask.id),
+            completed: true,
+            completed_at: new Date().toISOString()
+          }], { onConflict: 'user_id,date,task_id' });
+          if (compErr) {
+            console.error("[EngineCard] Supabase daily_completions sync failed:", compErr);
+          }
+        } catch (e) {
+          console.error("Failed to sync to daily_completions:", e);
+        }
+      }
+
+      setShowCheckmark(true);
+      setTimeout(() => setShowCheckmark(false), 2000);
+    } finally {
+      isAutoCompletingRef.current = false;
+      inFlightSessionCompletions.delete(lockKey);
+    }
   };
 
   // Resume Engine & Protocol (un-skip override)

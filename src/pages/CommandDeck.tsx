@@ -16,7 +16,17 @@ import { EngineCard } from '../components/EngineCard';
 import { AIMentorWidget } from '../components/AIMentorWidget';
 import { type BioMission, DEFAULT_PROTOCOLS } from '../lib/bioProtocols';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
-import { getLocalDateString, calculateScheduledDurationMins, computeProportionalTaskXp, getWindowOrSessionDurationSpent } from '../lib/utils';
+import {
+  getLocalDateString,
+  calculateScheduledDurationMins,
+  computeProportionalTaskXp,
+  getWindowOrSessionDurationSpent,
+  buildExecutionLogId,
+  dedupeExecutionLogs,
+  normalizeExecutionTaskId,
+  normalizeExecutionTitle,
+  readLocalActivityLogs,
+} from '../lib/utils';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { getDailyViewedReelIds } from '../lib/motivationalVideos';
 
@@ -201,6 +211,20 @@ function getSystemTodos(authId: string | null, displayName?: string, settingsTod
   return [];
 }
 
+function addNormalizedKeys(set: Set<string>, val: string | number | null | undefined) {
+  if (val === undefined || val === null) return;
+  const sid = String(val).trim();
+  if (!sid) return;
+  set.add(sid);
+  const norm = normalizeExecutionTaskId(sid);
+  if (norm) {
+    set.add(norm);
+    set.add(`tb-${norm}`);
+  }
+  const titleNorm = normalizeExecutionTitle(sid);
+  if (titleNorm) set.add(titleNorm);
+}
+
 function getDoneIdsForDate(
   dateStr: string,
   authId: string | null,
@@ -213,11 +237,33 @@ function getDoneIdsForDate(
   if (Array.isArray(timelineBlocks)) {
     timelineBlocks.forEach(b => {
       if (b.completedDates?.includes(dateStr)) {
-        doneIds.add(String(b.id));
-        if (String(b.id).startsWith('tb-')) doneIds.add(String(b.id).replace('tb-', ''));
+        addNormalizedKeys(doneIds, b.id);
+        addNormalizedKeys(doneIds, b.title);
       }
     });
   }
+
+  const timelineCompletionKeys = [
+    authId ? `quantum_pulse_timeline_completions_${authId}` : null,
+    displayName ? `quantum_pulse_timeline_completions_${displayName}` : null,
+    `quantum_pulse_timeline_completions_default`,
+  ].filter(Boolean) as string[];
+
+  timelineCompletionKeys.forEach(k => {
+    const raw = localStorage.getItem(k);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          Object.entries(parsed).forEach(([blockId, dates]) => {
+            if (Array.isArray(dates) && dates.includes(dateStr)) {
+              addNormalizedKeys(doneIds, blockId);
+            }
+          });
+        }
+      } catch {}
+    }
+  });
 
   const dailyCompKeys = [
     authId ? `quantum_daily_completions_${authId}_${dateStr}` : null,
@@ -233,10 +279,11 @@ function getDoneIdsForDate(
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
           parsed.forEach((c: any) => {
-            if (c.completed !== false && c.task_id) {
-              const sid = String(c.task_id);
-              doneIds.add(sid);
-              doneIds.add(sid.startsWith('tb-') ? sid.replace('tb-', '') : `tb-${sid}`);
+            if (typeof c === 'string' || typeof c === 'number') {
+              addNormalizedKeys(doneIds, c);
+            } else if (c && c.completed !== false) {
+              addNormalizedKeys(doneIds, c.task_id || c.id);
+              addNormalizedKeys(doneIds, c.title || c.name);
             }
           });
         }
@@ -257,11 +304,7 @@ function getDoneIdsForDate(
       try {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          parsed.forEach(id => {
-            const sid = String(id);
-            doneIds.add(sid);
-            doneIds.add(sid.startsWith('tb-') ? sid.replace('tb-', '') : `tb-${sid}`);
-          });
+          parsed.forEach(id => addNormalizedKeys(doneIds, id));
         }
       } catch {}
     }
@@ -269,10 +312,9 @@ function getDoneIdsForDate(
 
   if (Array.isArray(execLogs)) {
     execLogs.forEach((l: any) => {
-      if (l.date === dateStr && l.status === 'completed' && l.task_id) {
-        const sid = String(l.task_id);
-        doneIds.add(sid);
-        doneIds.add(sid.startsWith('tb-') ? sid.replace('tb-', '') : `tb-${sid}`);
+      if (l && l.date === dateStr && (l.status === 'completed' || l.status === 'left_midway')) {
+        addNormalizedKeys(doneIds, l.task_id);
+        addNormalizedKeys(doneIds, l.title);
       }
     });
   }
@@ -280,7 +322,12 @@ function getDoneIdsForDate(
   return doneIds;
 }
 
-function loadTodayTimeline(authId: string | null, displayName: string, settingsTimetable?: any[]): TimetableBlock[] {
+function loadTodayTimeline(
+  authId: string | null,
+  displayName: string,
+  settingsTimetable?: any[],
+  execLogs?: any[]
+): TimetableBlock[] {
   const todayDay = new Date().getDay();
   const rawTasks = getSystemTimetableTasks(authId, displayName, settingsTimetable);
   const todayStr = getLocalDateString();
@@ -298,13 +345,17 @@ function loadTodayTimeline(authId: string | null, displayName: string, settingsT
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          completionsMap = { ...completionsMap, ...parsed };
+          Object.entries(parsed).forEach(([key, val]) => {
+            if (Array.isArray(val)) {
+              completionsMap[key] = Array.from(new Set([...(completionsMap[key] || []), ...val]));
+            }
+          });
         }
       } catch {}
     }
   }
 
-  const doneIds = getDoneIdsForDate(todayStr, authId, displayName);
+  const doneIds = getDoneIdsForDate(todayStr, authId, displayName, undefined, execLogs);
 
   const filtered = rawTasks.filter((t: any) => {
     const d = t.dayOfWeek !== undefined ? t.dayOfWeek : t.day_of_week;
@@ -315,12 +366,18 @@ function loadTodayTimeline(authId: string | null, displayName: string, settingsT
 
   return tasksToUse.map((t: any, idx: number) => {
     const rawId = String(t.id !== undefined && t.id !== null ? t.id : idx + 1);
+    const normRawId = normalizeExecutionTaskId(rawId);
     const id = rawId.startsWith('tb-') ? rawId : `tb-${rawId}`;
+    const blockTitle = t.name || t.title || 'Protocol Block';
+    const normTitle = normalizeExecutionTitle(blockTitle);
 
     const isDoneToday = doneIds.has(rawId) ||
                         doneIds.has(id) ||
+                        (normRawId ? doneIds.has(normRawId) : false) ||
+                        (normTitle ? doneIds.has(normTitle) : false) ||
                         completionsMap[id]?.includes(todayStr) ||
-                        completionsMap[rawId]?.includes(todayStr);
+                        completionsMap[rawId]?.includes(todayStr) ||
+                        (normRawId ? completionsMap[normRawId]?.includes(todayStr) : false);
 
     const dates = Array.from(new Set([
       ...(completionsMap[id] || []),
@@ -470,6 +527,7 @@ function RadialRing({
   color,
   label,
   sublabel,
+  actionHint = 'targets & details →',
   size = 110,
   strokeWidth = 9,
   onClick,
@@ -478,6 +536,7 @@ function RadialRing({
   color: string;
   label: string;
   sublabel: string;
+  actionHint?: string;
   size?: number;
   strokeWidth?: number;
   onClick?: () => void;
@@ -524,7 +583,7 @@ function RadialRing({
       <div className="min-w-0 flex-1">
         <p className="text-[10px] font-black uppercase tracking-wider text-textMuted flex items-center justify-between">
           <span>{label}</span>
-          {onClick && <span className="text-[9px] text-primary lowercase tracking-normal">view analytics →</span>}
+          {onClick && <span className="text-[9px] text-primary lowercase tracking-normal">{actionHint}</span>}
         </p>
         <p className="text-xs font-bold text-textMain mt-0.5 truncate">{sublabel}</p>
       </div>
@@ -544,6 +603,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [dbActivityMap, setDbActivityMap] = useState<Record<string, { count: number; xp: number }>>({});
   const [shieldModalOpen, setShieldModalOpen] = useState(false);
+  const [targetsModalOpen, setTargetsModalOpen] = useState(false);
+  const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
 
   // ─── BIO-OPTIMIZATION PROTOCOLS (HEALTH TASKS) ─────────────────────────
   const bioMissionsKey = `quantum_bio_missions_${uid}`;
@@ -729,16 +790,33 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     });
   }, []);
 
-  // Fetch real activity logs from Supabase for the last 28 days
+  // Fetch & merge Supabase + local activity logs for the last 28 days (no double counting)
   useEffect(() => {
     async function loadActivityData() {
-      if (!supabase) return;
-      const { data: { session } } = await supabase.auth.getSession();
-      const user = session?.user;
-      if (!user) return;
-
       const startDate = toDateStr(addDays(new Date(), -28));
       const startIso = new Date(Date.now() - 28 * 24 * 60 * 60 * 1000).toISOString();
+
+      const localByDate: Record<string, { count: number; xp: number }> = {};
+      readLocalActivityLogs(authUserId || uid).forEach(item => {
+        const d = item.created_at ? getLocalDateString(new Date(item.created_at)) : null;
+        if (d && d >= startDate) {
+          if (!localByDate[d]) localByDate[d] = { count: 0, xp: 0 };
+          localByDate[d].count += 1;
+          localByDate[d].xp += Number(item.xp_earned || 0);
+        }
+      });
+
+      if (!supabase) {
+        setDbActivityMap(localByDate);
+        return;
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      const user = session?.user;
+      if (!user) {
+        setDbActivityMap(localByDate);
+        return;
+      }
 
       try {
         const [{ data: dailyRows }, { data: logs }] = await Promise.all([
@@ -754,35 +832,61 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             .gte('created_at', startIso)
         ]);
 
-        const map: Record<string, { count: number; xp: number }> = {};
+        const dailyByDate: Record<string, { count: number; xp: number }> = {};
         if (dailyRows) {
           dailyRows.forEach((r: any) => {
             if (r.date) {
-              map[r.date] = {
+              dailyByDate[r.date] = {
                 count: Number(r.activity_count || 0),
                 xp: Number(r.xp_earned || 0),
               };
             }
           });
         }
+
+        const logsByDate: Record<string, { count: number; xp: number }> = {};
         if (logs) {
           logs.forEach((l: any) => {
             const d = l.created_at ? getLocalDateString(new Date(l.created_at)) : null;
             if (d) {
-              if (!map[d]) map[d] = { count: 0, xp: 0 };
-              map[d].count += 1;
-              map[d].xp += Number(l.xp_earned || 0);
+              if (!logsByDate[d]) logsByDate[d] = { count: 0, xp: 0 };
+              logsByDate[d].count += 1;
+              logsByDate[d].xp += Number(l.xp_earned || 0);
             }
           });
         }
-        setDbActivityMap(map);
+
+        const allDates = new Set([
+          ...Object.keys(dailyByDate),
+          ...Object.keys(logsByDate),
+          ...Object.keys(localByDate),
+        ]);
+        const mergedMap: Record<string, { count: number; xp: number }> = {};
+        allDates.forEach(d => {
+          const da = dailyByDate[d] || { count: 0, xp: 0 };
+          const lo = logsByDate[d] || { count: 0, xp: 0 };
+          const lc = localByDate[d] || { count: 0, xp: 0 };
+          mergedMap[d] = {
+            count: Math.max(da.count, lo.count, lc.count),
+            xp: Math.max(da.xp, lo.xp, lc.xp),
+          };
+        });
+        setDbActivityMap(mergedMap);
       } catch (err) {
         console.warn('Error fetching engagement activity data:', err);
+        setDbActivityMap(localByDate);
       }
     }
 
     loadActivityData();
-  }, [authUserId]);
+    const handleActivityRefresh = () => { loadActivityData(); };
+    window.addEventListener('quantum_activity_updated', handleActivityRefresh);
+    window.addEventListener('quantum_execution_logs_updated', handleActivityRefresh);
+    return () => {
+      window.removeEventListener('quantum_activity_updated', handleActivityRefresh);
+      window.removeEventListener('quantum_execution_logs_updated', handleActivityRefresh);
+    };
+  }, [authUserId, uid]);
 
   // ── Energy & Relax Mode ──────────────────────────────────────────────
   const [energyMode, setEnergyMode] = useState<EnergyMode>(() => {
@@ -1281,6 +1385,26 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         lockKeyToSet = lockKey;
       }
       appendHealthLedgerEntry('Sleep Recovery Log', 'sleep', nextVal, 'hrs', 'Logged via Live Bio-Telemetry Lab', xpToAward);
+      if (nextVal > 0) {
+        void appendExecutionLog({
+          id: buildExecutionLogId('sleep_daily', 'sleep', todayStr),
+          task_id: 'sleep-recovery',
+          title: `Sleep Recovery (${nextVal}h)`,
+          pillar: 'Health',
+          scheduled_start: '23:00',
+          scheduled_end: '06:30',
+          scheduled_duration: 480,
+          started_at: new Date().toISOString(),
+          ended_at: new Date().toISOString(),
+          duration_spent: Math.max(30, Math.round(nextVal * 60)),
+          status: nextVal >= 6.5 ? 'completed' : 'left_midway',
+          reason: 'Logged via Bio-Telemetry Sleep Tracker',
+          xp_base: xpToAward,
+          xp_max_assigned: 15,
+          xp_earned: xpToAward,
+          date: todayStr,
+        });
+      }
       if (nextVal >= 6.5) {
         syncHabitFromExternal(uid, /sleep|circadian|rest/i, todayStr);
       }
@@ -1343,6 +1467,25 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       `Confirmed wake recovery quality: ${sleepConfirmQuality}/5 stars`,
       xpAwarded
     );
+
+    await appendExecutionLog({
+      id: buildExecutionLogId('sleep_daily', 'sleep', todayStr),
+      task_id: 'sleep-recovery',
+      title: `Sleep & Wake Check-In (${cleanHours}h · ${sleepConfirmQuality}/5)`,
+      pillar: 'Health',
+      scheduled_start: '23:00',
+      scheduled_end: '06:30',
+      scheduled_duration: 480,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent: Math.max(30, Math.round(cleanHours * 60)),
+      status: cleanHours >= 6.5 ? 'completed' : 'left_midway',
+      reason: `Morning wake confirmation (${sleepConfirmQuality}/5 quality)`,
+      xp_base: xpAwarded,
+      xp_max_assigned: 15,
+      xp_earned: xpAwarded,
+      date: todayStr,
+    });
 
     if (cleanHours >= 6.5) {
       syncHabitFromExternal(uid, /sleep|circadian|rest/i, todayStr);
@@ -1426,7 +1569,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   // ── Timetable Timeline State ─────────────────────────────────────────
   const [timeline, setTimeline] = useState<TimetableBlock[]>(() => {
-    return loadTodayTimeline(null, uid, state.settings?.timetable);
+    return loadTodayTimeline(null, uid, state.settings?.timetable, state.settings?.execution_logs);
   });
 
   const toggleTimelineBlock = async (block: TimetableBlock) => {
@@ -1550,8 +1693,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         toast.success(`✓ ${block.title} marked complete`);
       }
 
+      const normRawId = normalizeExecutionTaskId(rawId);
       const logEntry = {
-        id: Math.random().toString(36).substring(2),
+        id: buildExecutionLogId('block', rawId, todayStr, `${block.start}-${block.end}`),
         task_id: rawId,
         title: block.title,
         pillar: block.pillar,
@@ -1570,6 +1714,19 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       };
 
       await appendExecutionLog(logEntry);
+
+      // Mirror normalized id + title across exec & daily_completions so Engine & Weekly ring match immediately
+      try {
+        for (const owner of Array.from(new Set([authUserId || '', uid, 'default'].filter(Boolean)))) {
+          const execKey = `quantum_exec_${owner}_${todayStr}`;
+          const rawE = localStorage.getItem(execKey);
+          const listE: string[] = rawE ? JSON.parse(rawE) : [];
+          for (const v of [rawId, normRawId, block.id, block.title]) {
+            if (v && !listE.map(String).includes(String(v))) listE.push(String(v));
+          }
+          localStorage.setItem(execKey, JSON.stringify(listE));
+        }
+      } catch {}
 
       // Sync Sleep duration & raise wake confirmation if Sleep / Circadian Recovery block
       if (/sleep|circadian|nap|rest protocol|pre-sleep/i.test(block.title || '') && durationSpentMins >= 30) {
@@ -1730,7 +1887,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   // Sync timeline and todos when config is updated or user logs in
   useEffect(() => {
     const handleSync = () => {
-      setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable));
+      setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable, state.settings?.execution_logs));
       setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
       const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
       if (wkndRaw !== null) setFollowWeekendTimetable(wkndRaw === 'true');
@@ -1755,20 +1912,22 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
     window.addEventListener('quantum_config_updated', handleSync);
     window.addEventListener('quantum_timetable_updated', handleSync);
+    window.addEventListener('quantum_execution_logs_updated', handleSync);
     window.addEventListener('quantum_todos_updated', handleTodoUpdate);
     window.addEventListener('storage', handleSync);
     return () => {
       window.removeEventListener('quantum_config_updated', handleSync);
       window.removeEventListener('quantum_timetable_updated', handleSync);
+      window.removeEventListener('quantum_execution_logs_updated', handleSync);
       window.removeEventListener('quantum_todos_updated', handleTodoUpdate);
       window.removeEventListener('storage', handleSync);
     };
-  }, [authUserId, uid, state.settings?.todos, state.settings?.timetable]);
+  }, [authUserId, uid, state.settings?.todos, state.settings?.timetable, state.settings?.execution_logs]);
 
   useEffect(() => {
-    setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable));
+    setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable, state.settings?.execution_logs));
     setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
-  }, [authUserId, uid, state.settings?.todos, state.settings?.timetable]);
+  }, [authUserId, uid, state.settings?.todos, state.settings?.timetable, state.settings?.execution_logs]);
 
 
 
@@ -1811,6 +1970,24 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           setBio(nextBio);
           window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
           appendHealthLedgerEntry(`Sleep Protocol (${h.name})`, 'sleep', 7.5, 'hrs', 'Auto-synced from Habit Matrix', 0);
+          void appendExecutionLog({
+            id: buildExecutionLogId('sleep_daily', 'sleep', todayStr),
+            task_id: 'sleep-recovery',
+            title: `Sleep Recovery (7.5h · ${h.name})`,
+            pillar: 'Health',
+            scheduled_start: '23:00',
+            scheduled_end: '06:30',
+            scheduled_duration: 480,
+            started_at: new Date().toISOString(),
+            ended_at: new Date().toISOString(),
+            duration_spent: 450,
+            status: 'completed',
+            reason: 'Auto-synced from Habit Matrix',
+            xp_base: 0,
+            xp_max_assigned: 15,
+            xp_earned: 0,
+            date: todayStr,
+          });
         }
       }
     } else {
@@ -1949,13 +2126,17 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     let targetActions = 0;
     let doneActions = 0;
     let habitDone = 0;
+    let habitTarget = 0;
     let blockDone = 0;
+    let blockTarget = 0;
     let todoDone = 0;
+    let todoTarget = 0;
 
     // 1. Habits across current week
     habits.forEach(h => {
       const weeklyGoal = Math.min(7, Math.max(1, Number(h.targetDaysPerWeek) || 6));
       targetActions += weeklyGoal;
+      habitTarget += weeklyGoal;
       currentWeekDays.forEach(day => {
         const val = habitLogs[`${h.id}_${day.dateStr}`] || 0;
         const req = day.dateStr === todayStr ? getGoalForHabit(h) : (h.habitType === 'counter' ? h.dailyGoal : 1);
@@ -1983,8 +2164,16 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       const doneIds = getDoneIdsForDate(day.dateStr, authUserId, uid, timeline, state.settings?.execution_logs);
       dayBlocks.forEach((b: any, idx: number) => {
         const rawId = String(b.id !== undefined && b.id !== null ? b.id : idx + 1);
+        const normId = normalizeExecutionTaskId(rawId);
+        const normTitle = normalizeExecutionTitle(b.name || b.title);
         targetActions++;
-        if (doneIds.has(rawId) || doneIds.has(`tb-${rawId}`)) {
+        blockTarget++;
+        if (
+          doneIds.has(rawId) ||
+          doneIds.has(`tb-${rawId}`) ||
+          (normId && doneIds.has(normId)) ||
+          (normTitle && doneIds.has(normTitle))
+        ) {
           doneActions++;
           blockDone++;
         }
@@ -1994,7 +2183,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       const todosForDay = allTodos.filter(t => {
         const rec = t.recurrence || (t.isOneOff ? 'one-off' : 'weekly');
         if (rec === 'daily' || rec === 'monthly') return true;
-        if (rec === 'one-off') return t.completedDates?.includes(day.dateStr) || !t.completed;
+        if (rec === 'one-off') return t.completedDates?.includes(day.dateStr) || (day.dateStr === todayStr && !t.completed);
         return t.dayOfWeek === undefined || t.dayOfWeek === null || Number(t.dayOfWeek) === -1 || Number(t.dayOfWeek) === dow;
       });
       let scopedTodos = todosForDay;
@@ -2004,6 +2193,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       }
       scopedTodos.forEach(t => {
         targetActions++;
+        todoTarget++;
         const isDone = t.completedDates?.includes(day.dateStr) || (t.recurrence === 'one-off' && t.completed && day.dateStr === todayStr);
         if (isDone) {
           doneActions++;
@@ -2013,7 +2203,17 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     });
 
     const pct = targetActions > 0 ? Math.min(100, Math.round((doneActions / targetActions) * 100)) : 0;
-    return { done: doneActions, target: targetActions, pct, habitDone, blockDone, todoDone };
+    return {
+      done: doneActions,
+      target: targetActions,
+      pct,
+      habitDone,
+      habitTarget,
+      blockDone,
+      blockTarget,
+      todoDone,
+      todoTarget,
+    };
   }, [
     habits, habitLogs, currentWeekDays, todayStr, isRelaxMode, showAllInSurvival,
     authUserId, uid, state.settings?.timetable, state.settings?.execution_logs, timeline, allTodos
@@ -2194,32 +2394,81 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       if (val >= req) done++;
     });
 
-    // 2. Timetable blocks (deduplicated across timeline, quantum_exec_*, quantum_daily_completions_*, execution_logs)
-    const doneBlockIds = getDoneIdsForDate(dStr, authUserId, uid, timeline, state.settings?.execution_logs);
-    const countedIds = new Set<string>();
-    timeline.forEach(b => {
+    // 2. Day-accurate Timetable blocks (weekday-specific + Relax Mode parity on todayStr + title match)
+    const rawSchedule = getSystemTimetableTasks(authUserId, uid, state.settings?.timetable);
+    const dayMatchedBlocks = rawSchedule.filter((t: any) => {
+      const d = t.dayOfWeek !== undefined ? t.dayOfWeek : t.day_of_week;
+      return d === undefined || d === null || Number(d) === -1 || Number(d) === dayOfWeekNum;
+    });
+    let dayBlocks = dayMatchedBlocks.length > 0 ? dayMatchedBlocks : rawSchedule;
+    if (dStr === todayStr && isRelaxMode && !showAllInSurvival) {
+      const highOnly = dayBlocks.filter((t: any) => (t.task_target || t.priority) === 'High');
+      dayBlocks = highOnly.length > 0 ? highOnly : dayBlocks.slice(0, 2);
+    }
+
+    const doneBlockIds = getDoneIdsForDate(
+      dStr,
+      authUserId,
+      uid,
+      dStr === todayStr ? timeline : undefined,
+      state.settings?.execution_logs
+    );
+    const countedKeys = new Set<string>();
+    dayBlocks.forEach((b: any, idx: number) => {
       total++;
-      const rawId = b.id.startsWith('tb-') ? b.id.replace('tb-', '') : b.id;
-      countedIds.add(b.id);
-      countedIds.add(rawId);
-      if (doneBlockIds.has(b.id) || doneBlockIds.has(rawId)) done++;
+      const rawId = String(b.id !== undefined && b.id !== null ? b.id : idx + 1);
+      const normId = normalizeExecutionTaskId(rawId);
+      const bTitle = b.name || b.title || '';
+      const normTitle = normalizeExecutionTitle(bTitle);
+      countedKeys.add(rawId);
+      if (normId) {
+        countedKeys.add(normId);
+        countedKeys.add(`tb-${normId}`);
+      }
+      if (normTitle) countedKeys.add(normTitle);
+
+      if (
+        doneBlockIds.has(rawId) ||
+        doneBlockIds.has(`tb-${rawId}`) ||
+        (normId && doneBlockIds.has(normId)) ||
+        (normTitle && doneBlockIds.has(normTitle))
+      ) {
+        done++;
+      }
     });
 
-    // 3. Protocol deck todos
+    // 3. Protocol deck todos (one-off pending applies to today only, not past/future days)
     const todosForDay = allTodos.filter(t => {
       const rec = t.recurrence || (t.isOneOff ? 'one-off' : 'weekly');
       if (rec === 'daily' || rec === 'monthly') return true;
-      if (rec === 'one-off') return t.completedDates?.includes(dStr) || !t.completed;
+      if (rec === 'one-off') return t.completedDates?.includes(dStr) || (dStr === todayStr && !t.completed);
       return t.dayOfWeek === undefined || t.dayOfWeek === null || Number(t.dayOfWeek) === -1 || Number(t.dayOfWeek) === dayOfWeekNum;
     });
-    todosForDay.forEach(t => {
+    const scopedTodos = (dStr === todayStr && isRelaxMode && !showAllInSurvival)
+      ? (() => {
+          const highTodos = todosForDay.filter(t => t.task_target === 'High');
+          return highTodos.length > 0 ? highTodos : todosForDay.slice(0, 1);
+        })()
+      : todosForDay;
+    scopedTodos.forEach(t => {
       total++;
-      if (t.completedDates?.includes(dStr)) done++;
+      const isDone = t.completedDates?.includes(dStr) || (t.recurrence === 'one-off' && t.completed && dStr === todayStr);
+      if (isDone) done++;
     });
 
-    // 4. Standalone execution logs not already matching a timeline block (e.g., Sleep Protocol, Bio Conditioning)
-    const extraExecLogs = (state.settings?.execution_logs || []).filter(
-      (l: any) => l.date === dStr && l.status === 'completed' && !countedIds.has(String(l.task_id)) && !countedIds.has(`tb-${l.task_id}`)
+    // 4. Standalone execution logs not already matching a timeline block (e.g., Sleep Recovery, Conditioning)
+    const extraExecLogs = dedupeExecutionLogs(state.settings?.execution_logs || []).filter(
+      (l: any) => {
+        if (!l || l.date !== dStr || (l.status !== 'completed' && l.status !== 'left_midway')) return false;
+        const normLogId = normalizeExecutionTaskId(l.task_id);
+        const normLogTitle = normalizeExecutionTitle(l.title);
+        return (
+          !countedKeys.has(String(l.task_id)) &&
+          !countedKeys.has(`tb-${normLogId}`) &&
+          !countedKeys.has(normLogId) &&
+          !(normLogTitle && countedKeys.has(normLogTitle))
+        );
+      }
     );
     if (extraExecLogs.length > 0) {
       total += extraExecLogs.length;
@@ -2229,7 +2478,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const dbInfo = dbActivityMap[dStr] || { count: 0, xp: 0 };
     let pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
     if (pct === 0 && (dbInfo.count > 0 || dbInfo.xp > 0)) {
-      pct = Math.min(100, Math.max(30, Math.min(100, dbInfo.count * 20, Math.round(dbInfo.xp / 5))));
+      pct = Math.min(100, Math.max(20, Math.max(dbInfo.count * 15, Math.round(dbInfo.xp / 4))));
     }
     return { done, total, pct, dbInfo };
   };
@@ -2246,13 +2495,14 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         total,
         dbCount: dbInfo.count,
         dbXp: dbInfo.xp,
+        isFuture: day.dateStr > todayStr,
         details: `${done}/${total} protocols done${dbInfo.xp > 0 ? ` · +${dbInfo.xp} XP` : ''}`
       };
     });
-  }, [currentWeekDays, habits, habitLogs, timeline, allTodos, state.settings?.execution_logs, dbActivityMap, isRelaxMode, todayStr]);
+  }, [currentWeekDays, habits, habitLogs, timeline, allTodos, state.settings?.timetable, state.settings?.execution_logs, dbActivityMap, isRelaxMode, showAllInSurvival, authUserId, uid, todayStr]);
 
   const last28Days = useMemo(() => {
-    const list: { dateStr: string; pct: number; details: string }[] = [];
+    const list: { dateStr: string; dayNum: number; shortDay: string; pct: number; done: number; total: number; dbXp: number; details: string }[] = [];
     const today = new Date();
     for (let i = 27; i >= 0; i--) {
       const d = addDays(today, -i);
@@ -2260,12 +2510,17 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       const { done, total, pct, dbInfo } = computeDayVelocity(dStr, d.getDay());
       list.push({
         dateStr: dStr,
+        dayNum: d.getDate(),
+        shortDay: d.toLocaleDateString(undefined, { weekday: 'short' }),
         pct,
+        done,
+        total,
+        dbXp: dbInfo.xp,
         details: `${dStr}: ${pct}% velocity (${done}/${total} tasks · ${dbInfo.count} activities · +${dbInfo.xp} XP)`
       });
     }
     return list;
-  }, [habits, habitLogs, timeline, allTodos, state.settings?.execution_logs, dbActivityMap, isRelaxMode, todayStr]);
+  }, [habits, habitLogs, timeline, allTodos, state.settings?.timetable, state.settings?.execution_logs, dbActivityMap, isRelaxMode, showAllInSurvival, authUserId, uid, todayStr]);
 
   // Authoritative Streak Count (marked ONLY when qualifying >= 50% daily target / Daily Bonus)
   const actualStreak = state.streakCount || 0;
@@ -2469,20 +2724,33 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         {/* 3 Radial Progress Rings */}
         <div className="order-last lg:order-first lg:col-span-5 glass-panel p-5 rounded-3xl border border-white/10 flex flex-col justify-between gap-4">
           <div className="space-y-3">
-            <h3 className="text-xs font-black uppercase tracking-wider text-textMain flex items-center gap-2">
-              <Sparkles size={15} className="text-primary" />
-              <span>Consistency & Daily Targets</span>
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-black uppercase tracking-wider text-textMain flex items-center gap-2">
+                <Sparkles size={15} className="text-primary" />
+                <span>Consistency & Daily Targets</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playClick();
+                  setTargetsModalOpen(true);
+                }}
+                className="text-[10px] font-black uppercase tracking-wider text-primary hover:text-blue-300 bg-primary/10 border border-primary/25 px-2.5 py-1 rounded-lg transition-colors shrink-0"
+              >
+                Adjust & View Rules
+              </button>
+            </div>
 
             {/* Ring 1: Today's Focus */}
             <RadialRing
               pct={todayFocus.pct}
               color="#10b981"
               label="Today's Focus"
-              sublabel={todayFocus.totalActions > 0 ? `${todayFocus.habitsCompleted}/${todayFocus.habitsTotal} Habits · ${todayFocus.timelineCompleted}/${todayFocus.timelineTotal} Blocks (${todayFocus.pct}%)` : 'No active protocols'}
+              actionHint="breakdown & rules →"
+              sublabel={todayFocus.totalActions > 0 ? `H:${todayFocus.habitsCompleted}/${todayFocus.habitsTotal} · B:${todayFocus.timelineCompleted}/${todayFocus.timelineTotal} · T:${todayFocus.protocolDeckCompleted}/${todayFocus.protocolDeckTotal}` : 'No active protocols'}
               onClick={() => {
                 audio.playClick();
-                if (onNavigate) onNavigate('engagement');
+                setTargetsModalOpen(true);
               }}
             />
 
@@ -2491,10 +2759,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
               pct={weeklyStats.pct}
               color="#3b82f6"
               label="Weekly Target"
-              sublabel={`${weeklyStats.done} / ${weeklyStats.target} Actions · H:${weeklyStats.habitDone} B:${weeklyStats.blockDone} (${weeklyStats.pct}%)`}
+              actionHint="edit targets →"
+              sublabel={`${weeklyStats.done} / ${weeklyStats.target} Actions · H:${weeklyStats.habitDone}/${weeklyStats.habitTarget} B:${weeklyStats.blockDone}/${weeklyStats.blockTarget}`}
               onClick={() => {
                 audio.playClick();
-                if (onNavigate) onNavigate('engagement');
+                setTargetsModalOpen(true);
               }}
             />
           </div>
@@ -2880,6 +3149,12 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
               const done = block.completedDates.includes(todayStr);
               const pCfg = PILLAR_CONFIG[block.pillar] || PILLAR_CONFIG.Study;
               const rawBlockId = block.id.replace('tb-', '');
+              const normBlockTitle = normalizeExecutionTitle(block.title);
+              const todayExecMatch = dedupeExecutionLogs(state.settings?.execution_logs || []).find((l: any) =>
+                l?.date === todayStr &&
+                (normalizeExecutionTaskId(l.task_id) === normalizeExecutionTaskId(rawBlockId) ||
+                  (normBlockTitle && normalizeExecutionTitle(l.title) === normBlockTitle))
+              );
               const blockAnchoredHabits = habits.filter(h => 
                 h.anchorBlockId === block.id ||
                 (h.anchorBlockId && h.anchorBlockId.replace('tb-', '') === rawBlockId) ||
@@ -2911,11 +3186,18 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                         </p>
                         <p className="text-[10px] text-zinc-400">
                           {block.start} – {block.end} • <span className={pCfg.text}>{block.pillar}</span>
+                          {done && todayExecMatch?.duration_spent ? ` • Logged ${todayExecMatch.duration_spent}m` : ''}
                         </p>
                       </div>
                     </div>
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white/5 text-zinc-300 shrink-0">
-                      +{block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP
+                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded shrink-0 ${
+                      done
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-white/5 text-zinc-300'
+                    }`}>
+                      {done
+                        ? (todayExecMatch?.xp_earned ? `✓ +${todayExecMatch.xp_earned} XP` : '✓ Done')
+                        : `+${block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP`}
                     </span>
                   </div>
 
@@ -3155,18 +3437,24 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                   key={i}
                   onClick={() => {
                     audio.playClick();
-                    if (onNavigate) onNavigate('engagement');
+                    setSelectedHeatmapDate(bar.dateStr);
                   }}
-                  className="flex flex-col items-center gap-1 h-full justify-end cursor-pointer group"
-                  title={`${bar.short} (${bar.dateStr}): ${bar.pct}% velocity (${bar.details}). Click to view Engagement Hub.`}
+                  className={`flex flex-col items-center gap-1 h-full justify-end cursor-pointer group ${bar.isFuture ? 'opacity-45' : ''}`}
+                  title={`${bar.short} (${bar.dateStr}): ${bar.pct}% velocity (${bar.details})`}
                 >
                   <span className="text-[9px] font-bold text-textMuted group-hover:text-primary transition-colors">{bar.pct}%</span>
-                  <div className="w-full bg-white/5 rounded-lg h-20 flex items-end overflow-hidden p-0.5 group-hover:bg-white/10 transition-colors">
+                  <div className={`w-full bg-white/5 rounded-lg h-20 flex items-end overflow-hidden p-0.5 group-hover:bg-white/10 transition-colors ${bar.dateStr === todayStr ? 'ring-1 ring-primary/40' : ''}`}>
                     <div
                       className="w-full rounded-md transition-all duration-700"
                       style={{
-                        height: `${Math.max(4, bar.pct)}%`,
-                        backgroundColor: bar.pct >= 100 ? '#10b981' : bar.pct >= 50 ? '#3b82f6' : '#f59e0b',
+                        height: `${bar.pct > 0 ? Math.max(8, bar.pct) : 4}%`,
+                        backgroundColor: bar.pct >= 100
+                          ? '#10b981'
+                          : bar.pct >= 50
+                          ? '#3b82f6'
+                          : bar.pct > 0
+                          ? '#f59e0b'
+                          : 'rgba(148,163,184,0.22)',
                       }}
                     />
                   </div>
@@ -3210,22 +3498,49 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                 if (item.pct >= 100) bg = 'bg-emerald-400 border-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.8)]';
                 else if (item.pct >= 70) bg = 'bg-emerald-500/70 border-emerald-500/40';
                 else if (item.pct > 0) bg = 'bg-blue-500/50 border-blue-500/30';
+                const isToday = item.dateStr === todayStr;
+                const isSelected = selectedHeatmapDate === item.dateStr;
 
                 return (
-                  <div
+                  <button
                     key={idx}
+                    type="button"
+                    onClick={() => {
+                      audio.playClick();
+                      setSelectedHeatmapDate(item.dateStr);
+                    }}
+                    title={`${item.details}. Tap to inspect day telemetry.`}
+                    className={`h-8 rounded-lg border flex flex-col items-center justify-center leading-none transition-all cursor-pointer hover:scale-105 ${bg} ${isToday ? 'ring-1 ring-primary' : ''} ${isSelected ? 'ring-2 ring-white' : ''}`}
+                  >
+                    <span className="text-[8px] font-black text-white/60">{item.dayNum}</span>
+                    {item.pct > 0 && <span className="text-[9px] font-bold text-white/95">{Math.round(item.pct)}%</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            {(() => {
+              const activeDay = last28Days.find(d => d.dateStr === (selectedHeatmapDate || todayStr));
+              if (!activeDay) return null;
+              return (
+                <div className="mt-2.5 px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <span className="text-textMain font-bold">
+                    <span className="text-primary font-black uppercase mr-1.5">{activeDay.dateStr === todayStr ? 'Today' : activeDay.shortDay}</span>
+                    {activeDay.details}
+                  </span>
+                  <button
+                    type="button"
                     onClick={() => {
                       audio.playClick();
                       if (onNavigate) onNavigate('engagement');
                     }}
-                    title={`${item.details}. Click to view Engagement Hub.`}
-                    className={`h-7 rounded-lg border flex items-center justify-center text-[9px] font-bold text-white/90 transition-all cursor-pointer hover:scale-110 ${bg}`}
+                    className="text-primary font-black uppercase tracking-wider hover:underline"
                   >
-                    {item.pct > 0 ? `${Math.round(item.pct)}%` : ''}
-                  </div>
-                );
-              })}
-            </div>
+                    Full Analytics →
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -4127,6 +4442,171 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                 className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 text-textMuted hover:text-white font-bold text-xs uppercase tracking-wider transition-all"
               >
                 View Streak & Velocity in Engagement Hub →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: DAILY & WEEKLY TARGETS BREAKDOWN & CONFIG ─── */}
+      {targetsModalOpen && (
+        <div className="fixed inset-0 z-[200] bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="bg-[#11131e] border border-white/20 rounded-3xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto space-y-5 shadow-2xl scrollbar-thin scrollbar-thumb-white/10">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
+                  <Sparkles size={16} className="text-primary" />
+                  <span>Daily & Weekly Target Matrix</span>
+                </h3>
+                <p className="text-[10px] text-textMuted mt-0.5">
+                  Exact calculation rules and live habit target controls
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTargetsModalOpen(false)}
+                className="text-textMuted hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Today's Focus Breakdown */}
+            <div className="p-4 rounded-2xl bg-emerald-500/5 border border-emerald-500/20 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-300">Today's Focus Target</span>
+                <span className="text-sm font-black text-white">
+                  {todayFocus.completedActions} / {todayFocus.totalActions} ({todayFocus.pct}%)
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-xl bg-black/30 border border-white/5">
+                  <div className="text-[9px] uppercase text-textMuted font-bold">Habits</div>
+                  <div className="text-xs font-black text-white mt-0.5">{todayFocus.habitsCompleted} / {todayFocus.habitsTotal}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-black/30 border border-white/5">
+                  <div className="text-[9px] uppercase text-textMuted font-bold">Timetable</div>
+                  <div className="text-xs font-black text-white mt-0.5">{todayFocus.timelineCompleted} / {todayFocus.timelineTotal}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-black/30 border border-white/5">
+                  <div className="text-[9px] uppercase text-textMuted font-bold">Protocol Deck</div>
+                  <div className="text-xs font-black text-white mt-0.5">{todayFocus.protocolDeckCompleted} / {todayFocus.protocolDeckTotal}</div>
+                </div>
+              </div>
+              <p className="text-[10px] text-textMuted leading-relaxed">
+                Every Habit, Timetable Block, and Protocol Task scheduled for today adds 1 action. Reach <strong className="text-white">50%+</strong> today to qualify for the Daily Bonus and mark today's streak. {isRelaxMode ? 'Relax Mode is active: targets automatically scale down to High-priority non-negotiables.' : ''}
+              </p>
+            </div>
+
+            {/* Weekly Target Formula Breakdown */}
+            <div className="p-4 rounded-2xl bg-blue-500/5 border border-blue-500/20 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black uppercase tracking-wider text-blue-300">Weekly Target (Mon–Sun)</span>
+                <span className="text-sm font-black text-white">
+                  {weeklyStats.done} / {weeklyStats.target} ({weeklyStats.pct}%)
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-xl bg-black/30 border border-white/5">
+                  <div className="text-[9px] uppercase text-textMuted font-bold">Habit Quota</div>
+                  <div className="text-xs font-black text-white mt-0.5">{weeklyStats.habitDone} / {weeklyStats.habitTarget}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-black/30 border border-white/5">
+                  <div className="text-[9px] uppercase text-textMuted font-bold">Week Blocks</div>
+                  <div className="text-xs font-black text-white mt-0.5">{weeklyStats.blockDone} / {weeklyStats.blockTarget}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-black/30 border border-white/5">
+                  <div className="text-[9px] uppercase text-textMuted font-bold">Protocol Tasks</div>
+                  <div className="text-xs font-black text-white mt-0.5">{weeklyStats.todoDone} / {weeklyStats.todoTarget}</div>
+                </div>
+              </div>
+              <p className="text-[10px] text-textMuted leading-relaxed">
+                Formula: <strong className="text-white">Weekly Target</strong> = Sum of each Habit's days/week goal ({weeklyStats.habitTarget}) + scheduled Timetable Blocks across Mon–Sun ({weeklyStats.blockTarget}) + scheduled Protocol Tasks ({weeklyStats.todoTarget}). Completing a block in Engine, Timeline, or Timetable Hub increments both rings automatically.
+              </p>
+            </div>
+
+            {/* Direct Weekly Habit Target Adjuster */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black uppercase tracking-wider text-textMuted">
+                  Adjust Weekly Habit Targets (Days / Week)
+                </span>
+                <span className="text-[10px] text-primary font-bold">{habits.length} Habits</span>
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-white/10">
+                {habits.map(h => {
+                  const goalDays = Math.min(7, Math.max(1, Number(h.targetDaysPerWeek) || 6));
+                  return (
+                    <div key={h.id} className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.03] border border-white/5">
+                      <div className="min-w-0 pr-2">
+                        <p className="text-xs font-bold text-white truncate">{h.name}</p>
+                        <p className="text-[9px] text-textMuted uppercase">{h.pillar} · Goal: {goalDays}d / week</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            audio.playClick();
+                            const nextVal = Math.max(1, goalDays - 1);
+                            setHabits(prev => prev.map(item => item.id === h.id ? { ...item, targetDaysPerWeek: nextVal } : item));
+                          }}
+                          className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-white font-black text-xs"
+                        >
+                          -
+                        </button>
+                        <span className="w-8 text-center text-xs font-black text-primary">{goalDays}d</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            audio.playClick();
+                            const nextVal = Math.min(7, goalDays + 1);
+                            setHabits(prev => prev.map(item => item.id === h.id ? { ...item, targetDaysPerWeek: nextVal } : item));
+                          }}
+                          className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-white font-black text-xs"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Navigation Footer */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playClick();
+                  setTargetsModalOpen(false);
+                  if (onNavigate) onNavigate('strategic_control');
+                }}
+                className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-textMain text-[10px] font-black uppercase tracking-wider transition-all"
+              >
+                Edit Timetable Blocks
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playClick();
+                  setTargetsModalOpen(false);
+                  if (onNavigate) onNavigate('targets');
+                }}
+                className="py-2 px-3 rounded-xl bg-primary/15 hover:bg-primary/25 border border-primary/30 text-primary text-[10px] font-black uppercase tracking-wider transition-all"
+              >
+                90-Day Milestones
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playClick();
+                  setTargetsModalOpen(false);
+                  if (onNavigate) onNavigate('engagement');
+                }}
+                className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-textMuted hover:text-white text-[10px] font-black uppercase tracking-wider transition-all"
+              >
+                All Logs & Analytics
               </button>
             </div>
           </div>

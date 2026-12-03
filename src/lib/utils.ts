@@ -156,3 +156,189 @@ export function getWindowOrSessionDurationSpent(
 
   return { durationSpentMins: schedMins, hadActiveSession: false };
 }
+
+export function normalizeExecutionTitle(title?: string): string {
+  return String(title || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(health lab:|timeline block:|ai executed block:)\s*/i, '')
+    .replace(/\s+/g, ' ');
+}
+
+export function normalizeExecutionTaskId(taskId?: string | number | null): string {
+  const raw = String(taskId ?? '').trim();
+  if (!raw) return '';
+  return raw.replace(/^tb-/, '');
+}
+
+export function buildExecutionLogId(
+  kind: 'block' | 'sleep_daily' | 'bio_daily' | 'lab',
+  taskId: string | number,
+  date: string,
+  extra?: string
+): string {
+  const normId = normalizeExecutionTaskId(taskId) || 'item';
+  if (kind === 'sleep_daily') return `sleep_daily_${date}`;
+  if (kind === 'bio_daily') return `bio_daily_${normId}_${date}`;
+  const cleanExtra = (extra || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleanExtra ? `${kind}_${normId}_${date}_${cleanExtra}` : `${kind}_${normId}_${date}`;
+}
+
+function parseTimestampMs(val?: string | null): number | null {
+  if (!val) return null;
+  const ms = new Date(val).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function pickBetterExecutionLog(a: any, b: any): any {
+  const xpA = Number(a?.xp_earned || 0);
+  const xpB = Number(b?.xp_earned || 0);
+  if (xpA !== xpB) return xpB > xpA ? b : a;
+
+  const statusScore = (s?: string) => (s === 'completed' ? 2 : s === 'left_midway' ? 1 : 0);
+  const stA = statusScore(a?.status);
+  const stB = statusScore(b?.status);
+  if (stA !== stB) return stB > stA ? b : a;
+
+  const durA = Number(a?.duration_spent || 0);
+  const durB = Number(b?.duration_spent || 0);
+  const sched = Number(a?.scheduled_duration || b?.scheduled_duration || 0);
+  if (sched > 0) {
+    const validA = durA > 0 && durA <= sched;
+    const validB = durB > 0 && durB <= sched;
+    if (validA !== validB) return validB ? b : a;
+  }
+  if (durA !== durB) return durB > durA ? b : a;
+
+  const endA = parseTimestampMs(a?.ended_at) || 0;
+  const endB = parseTimestampMs(b?.ended_at) || 0;
+  return endB >= endA ? b : a;
+}
+
+function areExecutionLogsSameSession(a: any, b: any): boolean {
+  if (!a || !b) return false;
+
+  const idA = a.id ? String(a.id) : '';
+  const idB = b.id ? String(b.id) : '';
+  if (idA && idB && idA === idB) return true;
+
+  const dateA = String(a.date || (a.ended_at ? getLocalDateString(new Date(a.ended_at)) : ''));
+  const dateB = String(b.date || (b.ended_at ? getLocalDateString(new Date(b.ended_at)) : ''));
+  if (!dateA || !dateB || dateA !== dateB) return false;
+
+  // Daily upsert summaries (e.g. sleep_daily_2026-12-03 or bio_daily_water_2026-12-03)
+  const isDailySummaryA = /^(sleep_daily_|bio_daily_)/.test(idA) || /^(sleep_daily_|bio_daily_)/.test(String(a.task_id || ''));
+  const isDailySummaryB = /^(sleep_daily_|bio_daily_)/.test(idB) || /^(sleep_daily_|bio_daily_)/.test(String(b.task_id || ''));
+  const normTaskA = normalizeExecutionTaskId(a.task_id);
+  const normTaskB = normalizeExecutionTaskId(b.task_id);
+  const titleA = normalizeExecutionTitle(a.title);
+  const titleB = normalizeExecutionTitle(b.title);
+
+  if (isDailySummaryA && isDailySummaryB) {
+    return Boolean((normTaskA && normTaskA === normTaskB) || (titleA && titleA === titleB));
+  }
+
+  const sameTaskId = Boolean(normTaskA && normTaskB && normTaskA === normTaskB && !/^task-\d+$/.test(normTaskA));
+  const sameTitle = Boolean(titleA && titleB && titleA === titleB);
+  if (!sameTaskId && !sameTitle) return false;
+
+  // Scheduled timetable block matching (handles EngineCard timer 3x bursts + Timeline Block + AI cross-writes)
+  const hasRealScheduleA = Boolean(a.scheduled_start && a.scheduled_end && !(a.scheduled_start === '00:00' && a.scheduled_end === '00:15'));
+  const hasRealScheduleB = Boolean(b.scheduled_start && b.scheduled_end && !(b.scheduled_start === '00:00' && b.scheduled_end === '00:15'));
+  if (hasRealScheduleA && hasRealScheduleB && a.scheduled_start === b.scheduled_start && a.scheduled_end === b.scheduled_end) {
+    return true;
+  }
+
+  // Fallback for burst retries without scheduled window or mismatched window formatting:
+  // Collapse if started within 5 minutes OR ended within 2 minutes on same day + task
+  const startA = parseTimestampMs(a.started_at);
+  const startB = parseTimestampMs(b.started_at);
+  if (startA !== null && startB !== null && Math.abs(startA - startB) <= 5 * 60 * 1000) {
+    return true;
+  }
+
+  const endA = parseTimestampMs(a.ended_at);
+  const endB = parseTimestampMs(b.ended_at);
+  if (endA !== null && endB !== null && Math.abs(endA - endB) <= 2 * 60 * 1000) {
+    return true;
+  }
+
+  return false;
+}
+
+export function dedupeExecutionLogs(logs: any[] = []): any[] {
+  if (!Array.isArray(logs) || logs.length === 0) return [];
+  const kept: any[] = [];
+
+  for (const rawEntry of logs) {
+    if (!rawEntry || typeof rawEntry !== 'object') continue;
+    const normalizedDate = rawEntry.date || (rawEntry.ended_at ? getLocalDateString(new Date(rawEntry.ended_at)) : getLocalDateString());
+    const entry = {
+      ...rawEntry,
+      date: normalizedDate,
+    };
+
+    const existingIdx = kept.findIndex(k => areExecutionLogsSameSession(k, entry));
+    if (existingIdx >= 0) {
+      kept[existingIdx] = pickBetterExecutionLog(kept[existingIdx], entry);
+    } else {
+      kept.push(entry);
+    }
+  }
+
+  return kept;
+}
+
+export interface LocalActivityLogItem {
+  id: string;
+  action_type: string;
+  xp_earned: number;
+  pillar: string;
+  created_at: string;
+}
+
+export function appendLocalActivityLog(uid: string | null | undefined, entry: LocalActivityLogItem): void {
+  try {
+    const keys = Array.from(new Set([
+      uid ? `quantum_local_activity_${uid}` : null,
+      'quantum_local_activity_default',
+    ].filter(Boolean) as string[]));
+
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      const list: LocalActivityLogItem[] = raw ? JSON.parse(raw) : [];
+      const merged = [entry, ...list.filter(i => i && i.id !== entry.id)].slice(0, 120);
+      localStorage.setItem(key, JSON.stringify(merged));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('quantum_activity_updated', { detail: entry }));
+    }
+  } catch {}
+}
+
+export function readLocalActivityLogs(uid?: string | null): LocalActivityLogItem[] {
+  const merged: LocalActivityLogItem[] = [];
+  const seen = new Set<string>();
+  const keys = Array.from(new Set([
+    uid ? `quantum_local_activity_${uid}` : null,
+    'quantum_local_activity_default',
+  ].filter(Boolean) as string[]));
+
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (item && item.id && !seen.has(String(item.id))) {
+          seen.add(String(item.id));
+          merged.push(item);
+        }
+      }
+    } catch {}
+  }
+
+  return merged.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+}
+
