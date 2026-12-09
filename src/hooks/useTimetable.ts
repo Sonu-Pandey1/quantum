@@ -222,7 +222,8 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
       }
     }
 
-    setTasks(loadedData);
+    const nextSerialized = JSON.stringify(loadedData);
+    setTasks(prev => (JSON.stringify(prev) === nextSerialized ? prev : loadedData));
   }, [userId, settingsTimetable, todayDow]);
 
   // ── Load today's completions ───────────────────────────────────────────────
@@ -271,7 +272,8 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
     }
 
     if (localComps.length > 0) {
-      setCompletions(localComps);
+      const localSerialized = JSON.stringify(localComps);
+      setCompletions(prev => (JSON.stringify(prev) === localSerialized ? prev : localComps));
     }
 
     // Supabase background sync
@@ -318,7 +320,8 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
             merged.push(lc);
           }
         });
-        setCompletions(merged);
+        const mergedSerialized = JSON.stringify(merged);
+        setCompletions(prev => (JSON.stringify(prev) === mergedSerialized ? prev : merged));
       }
     } catch (e) {
       console.warn("Supabase completions fetch warning:", e);
@@ -348,7 +351,10 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
           .from('timetable_badges')
           .select('*')
           .eq('user_id', activeUid);
-        if (!error && data) setBadges(data);
+        if (!error && data) {
+          const badgesSerialized = JSON.stringify(data);
+          setBadges(prev => (JSON.stringify(prev) === badgesSerialized ? prev : data));
+        }
       }
     } catch (e) {
       console.warn("Supabase badges fetch warning:", e);

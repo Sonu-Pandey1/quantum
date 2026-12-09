@@ -36,12 +36,19 @@ export function GuardCard() {
     }
     
     if (settings?.comms) {
-      setSavedLogs(settings.comms);
+      const serialized = JSON.stringify(settings.comms);
+      setSavedLogs(prev => (JSON.stringify(prev) === serialized ? prev : settings.comms));
     } else {
       const logs = localStorage.getItem(`quantum_comms_${uid}`);
-      if (logs) setSavedLogs(JSON.parse(logs));
+      if (logs) {
+        try {
+          const parsed = JSON.parse(logs);
+          const serialized = JSON.stringify(parsed);
+          setSavedLogs(prev => (JSON.stringify(prev) === serialized ? prev : parsed));
+        } catch {}
+      }
     }
-  }, [settings]);
+  }, [settings?.comms]);
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;

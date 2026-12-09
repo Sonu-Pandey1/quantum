@@ -69,14 +69,16 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
 
   useEffect(() => {
     if (Array.isArray(state.settings?.pillarMilestones) && state.settings.pillarMilestones.length > 0) {
-      setMilestones(state.settings.pillarMilestones);
+      const nextSerialized = JSON.stringify(state.settings.pillarMilestones);
+      setMilestones(prev => (JSON.stringify(prev) === nextSerialized ? prev : state.settings.pillarMilestones));
     }
   }, [state.settings?.pillarMilestones]);
 
   useEffect(() => {
     const handleTargetsUpdated = (e: any) => {
       if (Array.isArray(e?.detail)) {
-        setMilestones(e.detail);
+        const nextSerialized = JSON.stringify(e.detail);
+        setMilestones(prev => (JSON.stringify(prev) === nextSerialized ? prev : e.detail));
       }
     };
     window.addEventListener('quantum_targets_updated', handleTargetsUpdated);

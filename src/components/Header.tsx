@@ -249,7 +249,11 @@ export function Header({
         </div>
 
         <div
-          title={`Lvl ${state.totalLevel} (${state.rank}) — ${lvlProgress.xpIntoLevel.toLocaleString()} / ${lvlProgress.xpNeeded.toLocaleString()} XP to Lvl ${state.totalLevel + 1}`}
+          title={
+            lvlProgress.level >= 500
+              ? `Lvl ${state.totalLevel} (${state.rank}) — Max Level Reached`
+              : `Lvl ${state.totalLevel} (${state.rank}) — ${lvlProgress.xpIntoLevel.toLocaleString()} / ${lvlProgress.xpNeeded.toLocaleString()} XP to Lvl ${state.totalLevel + 1}`
+          }
           className="flex items-center space-x-3 md:space-x-6 cursor-pointer group hover:bg-white/5 p-2 rounded-xl transition-colors"
           onClick={() => {
             audio.playClick();

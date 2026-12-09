@@ -74,10 +74,11 @@ export function Vault() {
     const targetKey = `quantum_vault_ledger_${uid}`;
     if (hydratedVaultKeyRef.current !== targetKey || Array.isArray(state.settings?.vaultLedger)) {
       const merged = mergeVaultEntries(readLocalVault(uid), Array.isArray(state.settings?.vaultLedger) ? state.settings.vaultLedger : []);
+      const nextSerialized = JSON.stringify(merged);
       hydratedVaultKeyRef.current = targetKey;
-      setEntries(merged);
-      localStorage.setItem(targetKey, JSON.stringify(merged));
-      localStorage.setItem(`quantum_investments_${uid}`, JSON.stringify(merged));
+      localStorage.setItem(targetKey, nextSerialized);
+      localStorage.setItem(`quantum_investments_${uid}`, nextSerialized);
+      setEntries(prev => (JSON.stringify(prev) === nextSerialized ? prev : merged));
     }
   }, [uid, state.settings?.vaultLedger]);
 

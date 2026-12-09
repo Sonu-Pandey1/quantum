@@ -92,7 +92,8 @@ export function LogicHub({ onBack }: { onBack: () => void }) {
   // Sync state when loaded
   useEffect(() => {
     if (settings?.logicProblems) {
-      setProblems(settings.logicProblems);
+      const serialized = JSON.stringify(settings.logicProblems);
+      setProblems(prev => (JSON.stringify(prev) === serialized ? prev : settings.logicProblems));
     }
   }, [settings?.logicProblems]);
 

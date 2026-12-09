@@ -7,44 +7,36 @@ import {
 } from 'lucide-react';
 import { useProgression, BADGES, xpForLevel, getLevelProgress } from '../hooks/useProgression';
 import type { Badge } from '../hooks/useProgression';
-import { getRawLevelFromDisplay } from '../lib/progression';
+import { MAX_LEVEL } from '../lib/progression';
 import { generateRankCalibrationInsights, isApiKeyConfigured } from '../lib/aiService';
 
-// Full Ascension Path: negative penalty ranks → positive achievement ranks
+// Full Ascension Path: Level 1 -> Level 500
 const ASCENSION_RANKS = [
-  { name: 'Void Walker',       level: -500, icon: Target,   color: 'text-red-700',    bg: 'bg-red-700/10',    border: 'border-red-700/20' },
-  { name: 'Abyss Dweller',     level: -400, icon: Shield,   color: 'text-red-600',    bg: 'bg-red-600/10',    border: 'border-red-600/20' },
-  { name: 'Shadow Initiate',   level: -250, icon: Star,     color: 'text-rose-500',   bg: 'bg-rose-500/10',   border: 'border-rose-500/20' },
-  { name: 'Lost Soul',         level: -100, icon: Target,   color: 'text-orange-500', bg: 'bg-orange-500/10', border: 'border-orange-500/20' },
-  { name: 'Recovering Spirit', level:  -50, icon: Heart,    color: 'text-amber-500',  bg: 'bg-amber-500/10',  border: 'border-amber-500/20' },
-  { name: 'Novice',            level:    1, icon: Shield,   color: 'text-gray-400',   bg: 'bg-gray-400/10',   border: 'border-gray-400/20' },
-  { name: 'Apprentice',        level:    5, icon: Star,     color: 'text-sky-400',    bg: 'bg-sky-400/10',    border: 'border-sky-400/20' },
-  { name: 'Specialist',        level:   10, icon: Target,   color: 'text-blue-400',   bg: 'bg-blue-400/10',   border: 'border-blue-400/20' },
-  { name: 'Analyst',           level:   20, icon: TrendingUp,color:'text-violet-400', bg: 'bg-violet-400/10', border: 'border-violet-400/20' },
-  { name: 'Commander',         level:   30, icon: Trophy,   color: 'text-purple-400', bg: 'bg-purple-400/10', border: 'border-purple-400/20' },
-  { name: 'Elite Vanguard',    level:   45, icon: Zap,      color: 'text-emerald-400',bg: 'bg-emerald-400/10',border: 'border-emerald-400/20' },
-  { name: 'Grandmaster',       level:   60, icon: Crown,    color: 'text-amber-400',  bg: 'bg-amber-400/10',  border: 'border-amber-400/20' },
-  { name: 'Legend',            level:   80, icon: Sparkles, color: 'text-orange-400', bg: 'bg-orange-400/10', border: 'border-orange-400/20' },
-  { name: 'Mythic',            level:  100, icon: Star,     color: 'text-pink-400',   bg: 'bg-pink-400/10',   border: 'border-pink-400/20' },
-  { name: 'Ascendant',         level:  150, icon: Crown,    color: 'text-cyan-400',   bg: 'bg-cyan-400/10',   border: 'border-cyan-400/20' },
-  { name: 'Quantum Sovereign', level:  500, icon: Crown,    color: 'text-primary',    bg: 'bg-primary/10',    border: 'border-primary/30' },
+  { name: 'Novice',            level:   1, icon: Shield,   color: 'text-gray-400',   bg: 'bg-gray-400/10',   border: 'border-gray-400/20' },
+  { name: 'Apprentice',        level:   5, icon: Star,     color: 'text-sky-400',    bg: 'bg-sky-400/10',    border: 'border-sky-400/20' },
+  { name: 'Specialist',        level:  10, icon: Target,   color: 'text-blue-400',   bg: 'bg-blue-400/10',   border: 'border-blue-400/20' },
+  { name: 'Analyst',           level:  20, icon: TrendingUp,color:'text-violet-400', bg: 'bg-violet-400/10', border: 'border-violet-400/20' },
+  { name: 'Commander',         level:  30, icon: Trophy,   color: 'text-purple-400', bg: 'bg-purple-400/10', border: 'border-purple-400/20' },
+  { name: 'Elite Vanguard',    level:  45, icon: Zap,      color: 'text-emerald-400',bg: 'bg-emerald-400/10',border: 'border-emerald-400/20' },
+  { name: 'Grandmaster',       level:  60, icon: Crown,    color: 'text-amber-400',  bg: 'bg-amber-400/10',  border: 'border-amber-400/20' },
+  { name: 'Legend',            level:  80, icon: Sparkles, color: 'text-orange-400', bg: 'bg-orange-400/10', border: 'border-orange-400/20' },
+  { name: 'Mythic',            level: 100, icon: Star,     color: 'text-pink-400',   bg: 'bg-pink-400/10',   border: 'border-pink-400/20' },
+  { name: 'Ascendant',         level: 150, icon: Crown,    color: 'text-cyan-400',   bg: 'bg-cyan-400/10',   border: 'border-cyan-400/20' },
+  { name: 'Quantum Sovereign', level: 500, icon: Crown,    color: 'text-primary',    bg: 'bg-primary/10',    border: 'border-primary/30' },
 ];
 
-// ─── Level formula imported from canonical progression module ─────────────────
-// Prevents float-threshold stalls at Lv.10+ and negative-baseline compression.
+// ─── Level formula imported from canonical progression module (1..500) ────────
 
 
 function getCurrentTitle(lvl: number) {
-  let result = ASCENSION_RANKS[0]; // First rank as fallback
+  let result = ASCENSION_RANKS[0];
   for (const r of ASCENSION_RANKS) {
     if (lvl >= r.level) result = r;
   }
   return result;
 }
-function getNextTitle(lvl: number, baselineOffset: number) {
-  // Only find ranks that are >= baselineOffset
-  const activeRanks = ASCENSION_RANKS.filter(r => r.level >= baselineOffset);
-  return activeRanks.find(r => r.level > lvl) ?? null;
+function getNextTitle(lvl: number) {
+  return ASCENSION_RANKS.find(r => r.level > lvl) ?? null;
 }
 
 // ─── Pillar config ─────────────────────────────────────────────────────────────
@@ -161,23 +153,22 @@ export function RankAndRewards() {
     return () => clearTimeout(t);
   }, [state.totalLevel]);
 
-  // ── Derived values ────────────────────────────────────────────────────────────
+  // ── Derived values (Levels 1..500, preserving exact XP curve & gaps) ──────────
   const globalLvl  = state.totalLevel;
   const globalXp   = state.totalXp;
-  const baselineOffset = state.baselineLevel || 0;
 
   const thisTitle  = getCurrentTitle(globalLvl);
-  const nextTitle  = getNextTitle(globalLvl, baselineOffset);
+  const nextTitle  = getNextTitle(globalLvl);
 
-  const { progressPct: lvlProgress, xpIntoLevel, xpNeeded } = getLevelProgress(globalXp, baselineOffset);
+  const { progressPct: lvlProgress, xpIntoLevel, xpNeeded } = getLevelProgress(globalXp);
 
-  const rawNextTitleLvl = nextTitle ? getRawLevelFromDisplay(nextTitle.level, baselineOffset) : 1;
-  const rawThisTitleLvl = getRawLevelFromDisplay(thisTitle.level, baselineOffset);
+  const nextTitleLvl = nextTitle ? nextTitle.level : MAX_LEVEL;
+  const thisTitleLvl = thisTitle.level;
 
-  const xpToNextTitle = nextTitle ? Math.max(0, xpForLevel(rawNextTitleLvl) - globalXp) : 0;
-  const titleSpan = Math.max(1, xpForLevel(rawNextTitleLvl) - xpForLevel(rawThisTitleLvl));
+  const xpToNextTitle = nextTitle ? Math.max(0, xpForLevel(nextTitleLvl) - globalXp) : 0;
+  const titleSpan = Math.max(1, xpForLevel(nextTitleLvl) - xpForLevel(thisTitleLvl));
   const titleProgress = nextTitle
-    ? Math.min(100, Math.max(0, ((globalXp - xpForLevel(rawThisTitleLvl)) / titleSpan) * 100))
+    ? Math.min(100, Math.max(0, ((globalXp - xpForLevel(thisTitleLvl)) / titleSpan) * 100))
     : 100;
 
   const TitleIcon = thisTitle.icon;
@@ -214,8 +205,12 @@ export function RankAndRewards() {
             {/* Level progress bar */}
             <div className="w-full max-w-md">
               <div className="flex justify-between text-[11px] font-bold text-textMuted mb-1.5">
-                <span>Level {globalLvl} → {globalLvl + 1}</span>
-                <span className="text-primary">{xpIntoLevel.toLocaleString()} / {xpNeeded.toLocaleString()} XP</span>
+                <span>{globalLvl >= MAX_LEVEL ? `Max Level ${MAX_LEVEL}` : `Level ${globalLvl} → ${globalLvl + 1}`}</span>
+                <span className="text-primary">
+                  {globalLvl >= MAX_LEVEL
+                    ? `${globalXp.toLocaleString()} XP`
+                    : `${xpIntoLevel.toLocaleString()} / ${xpNeeded.toLocaleString()} XP`}
+                </span>
               </div>
               <div className="h-3 bg-surfaceHighlight rounded-full overflow-hidden border border-white/5">
                 <motion.div
@@ -226,7 +221,11 @@ export function RankAndRewards() {
                 />
               </div>
               <div className="text-[10px] text-textMuted mt-1 text-right">
-                <span className="text-primary font-bold">{(xpNeeded - xpIntoLevel).toLocaleString()} XP</span> to Level {globalLvl + 1}
+                {globalLvl >= MAX_LEVEL ? (
+                  <span className="text-primary font-bold">Maximum Level 500 Achieved</span>
+                ) : (
+                  <><span className="text-primary font-bold">{(xpNeeded - xpIntoLevel).toLocaleString()} XP</span> to Level {globalLvl + 1}</>
+                )}
               </div>
             </div>
 
@@ -357,11 +356,10 @@ export function RankAndRewards() {
       >
         {PILLARS.map(p => {
           const pXp   = state.xp[p.key] ?? 0;
-          const pLvl  = state.level[p.key] ?? 1;
-          const rawL  = getRawLevelFromDisplay(pLvl, baselineOffset);
-          const pCurXp = xpForLevel(rawL);
-          const pNxtXp = xpForLevel(rawL + 1);
-          const pProg  = Math.min(100, Math.max(0, ((pXp - pCurXp) / Math.max(1, pNxtXp - pCurXp)) * 100));
+          const pProgInfo = getLevelProgress(pXp);
+          const pLvl  = pProgInfo.level;
+          const pProg = pProgInfo.progressPct;
+          const pRemXp = pLvl >= MAX_LEVEL ? 0 : Math.max(0, pProgInfo.nextLevelXp - pXp);
           const PIcon  = p.icon;
           return (
             <div key={p.key} className="glass-panel p-4 rounded-2xl flex flex-col gap-2">
@@ -382,7 +380,7 @@ export function RankAndRewards() {
                 />
               </div>
               <div className="text-[9px] text-textMuted">
-                {Math.max(0, pNxtXp - pXp).toLocaleString()} XP to Lv.{pLvl + 1}
+                {pLvl >= MAX_LEVEL ? `Max Level ${MAX_LEVEL}` : `${pRemXp.toLocaleString()} XP to Lv.${pLvl + 1}`}
               </div>
             </div>
           );
@@ -408,24 +406,22 @@ export function RankAndRewards() {
             {/* Connecting line */}
             <div className="absolute top-[28px] left-[60px] right-[60px] h-1 bg-surfaceHighlight/50 rounded-full overflow-hidden">
               {(() => {
-                const activeRanks = ASCENSION_RANKS.filter(r => r.level >= baselineOffset);
-                const ci = activeRanks.findIndex((_, i) => {
-                  const next = activeRanks[i + 1];
-                  return state.totalLevel >= activeRanks[i].level && (!next || state.totalLevel < next.level);
+                const ci = ASCENSION_RANKS.findIndex((_, i) => {
+                  const next = ASCENSION_RANKS[i + 1];
+                  return state.totalLevel >= ASCENSION_RANKS[i].level && (!next || state.totalLevel < next.level);
                 });
-                return <div className="h-full bg-primary transition-all duration-1000" style={{ width: `${(ci / Math.max(1, activeRanks.length - 1)) * 100}%` }} />;
+                return <div className="h-full bg-primary transition-all duration-1000" style={{ width: `${(ci / Math.max(1, ASCENSION_RANKS.length - 1)) * 100}%` }} />;
               })()}
             </div>
 
-            {ASCENSION_RANKS.filter(r => r.level >= baselineOffset).map((rank, i, filteredList) => {
+            {ASCENSION_RANKS.map((rank, i, filteredList) => {
               const RIcon = rank.icon;
               const isPassed  = state.totalLevel >= rank.level;
               const nextRank  = filteredList[i + 1];
               const isCurrent = isPassed && (!nextRank || state.totalLevel < nextRank.level);
               const isFuture  = !isPassed && !isCurrent;
-              
-              const rawRankLvl = getRawLevelFromDisplay(rank.level, baselineOffset);
-              const reqXp      = xpForLevel(rawRankLvl);
+
+              const reqXp = xpForLevel(rank.level);
               return (
                 <div
                   key={rank.name}
@@ -503,7 +499,7 @@ export function RankAndRewards() {
             { id: 'level', label: 'Level Ranks' },
             { id: 'streak', label: 'Streaks' },
             { id: 'protocol', label: 'Protocols' },
-            { id: 'action', label: 'Combat & Focus' },
+            { id: 'action', label: 'Daily Habits & Focus' },
           ].map(tab => {
             const active = badgeCategory === tab.id;
             return (

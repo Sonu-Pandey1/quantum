@@ -11,6 +11,8 @@ import {
   normalizeExecutionTitle,
 } from '../src/lib/utils.ts';
 import {
+  MIN_LEVEL,
+  MAX_LEVEL,
   ASCENSION_RANKS,
   xpForLevel,
   rawLevelFromXp,
@@ -18,6 +20,8 @@ import {
   getRawLevelFromDisplay,
   getRankForLevel,
   getLevelProgress,
+  BADGES,
+  checkBadgeTriggers,
 } from '../src/lib/progression.ts';
 
 // ─── 1. Streak & Shield Matrix Protection Logic Tests ──────────────────
@@ -1862,29 +1866,43 @@ describe('Execution Log Deduplication, Sleep Logs & Timetable Cross-Sync', () =>
   });
 });
 
-// ─── Canonical Progression, Rank Parity, Serialized XP & Audit Reconciliation ─
+// ─── Canonical Progression Curve (Levels 1..500), Badges & Audit Integrity ─
 describe('Canonical Progression Curve, Rank Milestones & Audit Integrity', () => {
-  test('progresses past Level 10 cleanly with exact IEEE-754 float boundary resolution and no level cap', () => {
+  test('shows strictly levels 1..500 while preserving identical XP thresholds and gaps', () => {
+    assert.equal(MIN_LEVEL, 1);
+    assert.equal(MAX_LEVEL, 500);
     assert.equal(xpForLevel(1), 0);
+    assert.equal(xpForLevel(2), 100);
     assert.equal(xpForLevel(10), 2700);
     assert.equal(xpForLevel(11), 3163);
+    assert.equal(xpForLevel(11) - xpForLevel(10), 463);
 
+    assert.equal(rawLevelFromXp(0), 1);
     assert.equal(rawLevelFromXp(2699), 9);
     assert.equal(rawLevelFromXp(2700), 10);
     assert.equal(rawLevelFromXp(3162), 10);
     assert.equal(rawLevelFromXp(3163), 11);
     assert.equal(rawLevelFromXp(3200), 11);
     assert.equal(rawLevelFromXp(100000), 101);
-    assert.ok(calculateLevel(1000000) > 400);
 
-    // Progress at Level 10 uses actual 463 XP span (2700 -> 3163), NOT linear modulo 100
+    const lvl500Xp = xpForLevel(500);
+    assert.equal(calculateLevel(lvl500Xp), 500);
+    assert.equal(calculateLevel(lvl500Xp + 500000), 500);
+    assert.equal(getRankForLevel(500), 'Quantum Sovereign');
+    const progMax = getLevelProgress(lvl500Xp + 1000);
+    assert.equal(progMax.level, 500);
+    assert.equal(progMax.progressPct, 100);
+
     const prog10 = getLevelProgress(2700 + 231);
     assert.equal(prog10.level, 10);
     assert.equal(prog10.xpNeeded, 463);
     assert.ok(prog10.progressPct >= 49 && prog10.progressPct <= 51);
   });
 
-  test('aligns Specialist rank strictly to Level 10 and matches full Ascension Ladder', () => {
+  test('aligns Specialist rank strictly to Level 10 and keeps all ranks 1..500 (zero negative ranks)', () => {
+    assert.equal(ASCENSION_RANKS[0].level, 1);
+    assert.equal(ASCENSION_RANKS[0].name, 'Novice');
+    assert.equal(ASCENSION_RANKS[ASCENSION_RANKS.length - 1].level, 500);
     assert.equal(getRankForLevel(1), 'Novice');
     assert.equal(getRankForLevel(5), 'Apprentice');
     assert.equal(getRankForLevel(9), 'Apprentice');
@@ -1901,16 +1919,13 @@ describe('Canonical Progression Curve, Rank Milestones & Audit Integrity', () =>
     assert.equal(ASCENSION_RANKS.find(r => r.name === 'Specialist')?.level, 10);
   });
 
-  test('handles negative baseline offsets linearly without 10x level compression', () => {
-    assert.equal(calculateLevel(0, -10), -10);
-    assert.equal(calculateLevel(xpForLevel(2), -10), -9);
-    assert.equal(calculateLevel(xpForLevel(10), -10), -1);
-    assert.equal(calculateLevel(xpForLevel(11), -10), 1);
-    assert.equal(calculateLevel(xpForLevel(12), -10), 2);
-    assert.equal(getRawLevelFromDisplay(-10, -10), 1);
-    assert.equal(getRawLevelFromDisplay(-1, -10), 10);
-    assert.equal(getRawLevelFromDisplay(1, -10), 11);
-    assert.equal(getRawLevelFromDisplay(calculateLevel(xpForLevel(15), -10), -10), 15);
+  test('displays levels strictly in 1..500 range regardless of legacy baseline offset', () => {
+    assert.equal(calculateLevel(0, -500), 1);
+    assert.equal(calculateLevel(415, -500), 3);
+    assert.equal(getRankForLevel(calculateLevel(415, -500)), 'Novice');
+    assert.equal(calculateLevel(xpForLevel(10), -10), 10);
+    assert.equal(getRawLevelFromDisplay(10, -10), 10);
+    assert.equal(getRawLevelFromDisplay(600, 0), 500);
   });
 
   test('serialized XP queue prevents concurrent addXp increments from overwriting each other', async () => {
@@ -1963,8 +1978,7 @@ describe('Canonical Progression Curve, Rank Milestones & Audit Integrity', () =>
     assert.equal(cleaned[0].title, 'User Real Workout');
   });
 
-  test('matches exact live Supabase reconciliation results for Commander (15624 XP) and Void Walker (415 XP / -500 baseline)', () => {
-    // User with 15,624 XP recovered -> Level 30 Commander
+  test('matches exact live Supabase progression results on 1..500 scale and validates new realistic badges', () => {
     const commanderLvl = calculateLevel(15624, 0);
     assert.equal(commanderLvl, 30);
     assert.equal(getRankForLevel(commanderLvl), 'Commander');
@@ -1972,9 +1986,119 @@ describe('Canonical Progression Curve, Rank Milestones & Audit Integrity', () =>
     assert.equal(commanderProg.currentLevelXp, 15617);
     assert.equal(commanderProg.nextLevelXp, 16432);
 
-    // User with 415 XP and -500 baseline offset -> Level -490 Void Walker
-    const voidLvl = calculateLevel(415, -500);
-    assert.equal(voidLvl, -490);
-    assert.equal(getRankForLevel(voidLvl), 'Void Walker');
+    const userLvl = calculateLevel(415, -500);
+    assert.equal(userLvl, 3);
+    assert.equal(getRankForLevel(userLvl), 'Novice');
+
+    assert.ok(BADGES.length >= 60);
+    const baseOpts = { totalXp: 15000, newTotalXp: 15624, oldLevel: 29, newLevel: 30, streak: 21, actionType: 'Habit: Morning Hydration' };
+    assert.equal(checkBadgeTriggers('xp_15000', baseOpts), true);
+    assert.equal(checkBadgeTriggers('lvl_2', baseOpts), true);
+    assert.equal(checkBadgeTriggers('lvl_30', baseOpts), true);
+    assert.equal(checkBadgeTriggers('streak_21', baseOpts), true);
+    assert.equal(checkBadgeTriggers('habit_keeper', baseOpts), true);
+    assert.equal(checkBadgeTriggers('hydration_pro', baseOpts), true);
+    assert.equal(checkBadgeTriggers('wealth_builder', { ...baseOpts, actionType: 'Vault: Logged SIP' }), true);
+    assert.equal(checkBadgeTriggers('bare_min_floor', { ...baseOpts, actionType: 'Bare Minimum Floor (Walk 10m)' }), true);
+    assert.equal(checkBadgeTriggers('lvl_500', { ...baseOpts, newLevel: 500 }), true);
+    assert.equal(checkBadgeTriggers('xp_1000000', { ...baseOpts, newTotalXp: 1000000 }), true);
+  });
+});
+
+describe('Streak Recovery, Qualification Lockout Prevention & Event Loop Guards', () => {
+  test('never locks streak at 0 when addXp already updated lastActivityDate to today', async () => {
+    const { resolveStreakQualification } = await import('../src/lib/progression.ts');
+    const res = resolveStreakQualification({
+      today: '2026-12-09',
+      currentStreak: 0,
+      lastQualifiedDate: null,
+      lastActivityDate: '2026-12-09',
+      streakShields: 0,
+    });
+    assert.equal(res.alreadyQualified, false);
+    assert.equal(res.nextStreak, 1);
+  });
+
+  test('advances streak from yesterday even if today XP was earned first, and stays idempotent on repeat calls', async () => {
+    const { resolveStreakQualification } = await import('../src/lib/progression.ts');
+    const first = resolveStreakQualification({
+      today: '2026-12-09',
+      currentStreak: 3,
+      lastQualifiedDate: '2026-12-08',
+      lastActivityDate: '2026-12-09',
+      streakShields: 0,
+    });
+    assert.equal(first.alreadyQualified, false);
+    assert.equal(first.nextStreak, 4);
+
+    const repeat = resolveStreakQualification({
+      today: '2026-12-09',
+      currentStreak: 4,
+      lastQualifiedDate: '2026-12-09',
+      lastActivityDate: '2026-12-09',
+      streakShields: 0,
+    });
+    assert.equal(repeat.alreadyQualified, true);
+    assert.equal(repeat.nextStreak, 4);
+  });
+
+  test('computes consecutive historical active streak and recovers multi-day streak when stuck at 0', async () => {
+    const { computeConsecutiveActiveStreak, resolveStreakQualification } = await import('../src/lib/progression.ts');
+
+    const acrossMonth = computeConsecutiveActiveStreak(
+      ['2026-11-25', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02'],
+      '2026-12-02'
+    );
+    assert.equal(acrossMonth.streak, 4);
+    assert.equal(acrossMonth.latestActiveDate, '2026-12-02');
+
+    const yesterdayAnchor = computeConsecutiveActiveStreak(
+      ['2026-12-06', '2026-12-07', '2026-12-08'],
+      '2026-12-09'
+    );
+    assert.equal(yesterdayAnchor.streak, 3);
+    assert.equal(yesterdayAnchor.latestActiveDate, '2026-12-08');
+
+    const staleCluster = computeConsecutiveActiveStreak(['2026-12-01', '2026-12-02'], '2026-12-09');
+    assert.equal(staleCluster.streak, 0);
+
+    const recovered = resolveStreakQualification({
+      today: '2026-12-09',
+      currentStreak: 0,
+      lastQualifiedDate: null,
+      lastActivityDate: '2026-12-09',
+      historicalActiveDates: ['2026-12-06', '2026-12-07', '2026-12-08'],
+    });
+    assert.equal(recovered.nextStreak, 4);
+    assert.equal(recovered.recoveredHistorical, true);
+  });
+
+  test('equality guard + suppress flag breaks self-dispatched ledger update cycles after 1 update', () => {
+    let entries = [{ id: '1', title: 'Sleep', value: 7.5 }];
+    let setCalls = 0;
+    let suppressSelf = false;
+
+    const guardedSet = (next: typeof entries) => {
+      const serialized = JSON.stringify(next);
+      if (JSON.stringify(entries) !== serialized) {
+        entries = next;
+        setCalls += 1;
+      }
+    };
+
+    const simulateSyncEvent = (payload: typeof entries) => {
+      if (suppressSelf) return;
+      guardedSet(payload);
+    };
+
+    // Hydrate with new data -> triggers 1 update and suppresses self-dispatch
+    guardedSet([{ id: '1', title: 'Sleep', value: 7.5 }, { id: '2', title: 'Workout', value: 45 }]);
+    suppressSelf = true;
+    simulateSyncEvent([{ id: '1', title: 'Sleep', value: 7.5 }, { id: '2', title: 'Workout', value: 45 }]);
+    suppressSelf = false;
+
+    // Even if an un-suppressed duplicate event fires with identical payload, equality guard stops loop
+    simulateSyncEvent([{ id: '1', title: 'Sleep', value: 7.5 }, { id: '2', title: 'Workout', value: 45 }]);
+    assert.equal(setCalls, 1);
   });
 });

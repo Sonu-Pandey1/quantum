@@ -157,9 +157,13 @@ DECLARE
   v_safe_xp INTEGER := GREATEST(0, COALESCE(p_xp, 0));
   v_raw INTEGER := 1;
 BEGIN
-  IF v_safe_xp > 0 THEN
-    v_raw := FLOOR(POWER(v_safe_xp::double precision / 100.0, 1.0 / 1.5))::INTEGER + 1;
-    WHILE public.xp_for_level(v_raw + 1) <= v_safe_xp LOOP
+  IF v_safe_xp >= public.xp_for_level(500) THEN
+    RETURN 500;
+  END IF;
+
+  IF v_safe_xp >= 100 THEN
+    v_raw := LEAST(500, GREATEST(1, FLOOR(POWER(v_safe_xp::double precision / 100.0, 1.0 / 1.5))::INTEGER + 1));
+    WHILE v_raw < 500 AND public.xp_for_level(v_raw + 1) <= v_safe_xp LOOP
       v_raw := v_raw + 1;
     END LOOP;
     WHILE v_raw > 1 AND v_safe_xp < public.xp_for_level(v_raw) LOOP
@@ -167,18 +171,7 @@ BEGIN
     END LOOP;
   END IF;
 
-  IF COALESCE(p_baseline_offset, 0) >= 0 THEN
-    RETURN v_raw + COALESCE(p_baseline_offset, 0);
-  ELSIF ABS(p_baseline_offset) < 100 THEN
-    IF (v_raw - 1 + p_baseline_offset) < 0 THEN
-      RETURN v_raw - 1 + p_baseline_offset;
-    END IF;
-    RETURN v_raw - ABS(p_baseline_offset);
-  ELSIF v_raw <= 100 THEN
-    RETURN p_baseline_offset + FLOOR(((v_raw - 1) * ABS(p_baseline_offset))::double precision / 99.0)::INTEGER;
-  ELSE
-    RETURN v_raw - 100;
-  END IF;
+  RETURN LEAST(500, GREATEST(1, v_raw));
 END;
 $$;
 
@@ -197,12 +190,7 @@ BEGIN
   ELSIF p_level >= 20 THEN RETURN 'Analyst';
   ELSIF p_level >= 10 THEN RETURN 'Specialist';
   ELSIF p_level >= 5 THEN RETURN 'Apprentice';
-  ELSIF p_level >= 1 THEN RETURN 'Novice';
-  ELSIF p_level >= -50 THEN RETURN 'Recovering Spirit';
-  ELSIF p_level >= -100 THEN RETURN 'Lost Soul';
-  ELSIF p_level >= -250 THEN RETURN 'Shadow Initiate';
-  ELSIF p_level >= -400 THEN RETURN 'Abyss Dweller';
-  ELSE RETURN 'Void Walker';
+  ELSE RETURN 'Novice';
   END IF;
 END;
 $$;

@@ -58,7 +58,9 @@ export function AIMentorWidget({
   useEffect(() => {
     const handleSync = () => {
       const stored = getStoredTimetableTasks(userId, state.displayName, state.settings?.timetable);
-      setActiveSchedule(stored.length > 0 ? stored : (tasks.length > 0 ? tasks : SCHEDULE));
+      const next = stored.length > 0 ? stored : (tasks.length > 0 ? tasks : SCHEDULE);
+      const serialized = JSON.stringify(next);
+      setActiveSchedule(prev => (JSON.stringify(prev) === serialized ? prev : next));
     };
     handleSync();
     window.addEventListener('quantum_timetable_updated', handleSync);
@@ -141,7 +143,9 @@ export function AIMentorWidget({
           } catch {}
         }
       });
-      setAllCompletions(Array.from(set));
+      const nextCompletions = Array.from(set);
+      const serialized = JSON.stringify(nextCompletions);
+      setAllCompletions(prev => (JSON.stringify(prev) === serialized ? prev : nextCompletions));
     };
     refreshCompletions();
     window.addEventListener('quantum_timetable_updated', refreshCompletions);

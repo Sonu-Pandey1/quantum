@@ -249,7 +249,7 @@ export function EngineCard() {
   useEffect(() => {
     const handleEnergySync = (e?: any) => {
       const mode = e?.detail || localStorage.getItem(`quantum_pulse_energy_${userId}`) || localStorage.getItem(`quantum_pulse_energy_default`) || 'normal';
-      setEnergyMode(mode);
+      setEnergyMode(prev => (prev === mode ? prev : mode));
     };
     handleEnergySync();
     window.addEventListener('storage', handleEnergySync);
@@ -271,7 +271,9 @@ export function EngineCard() {
   // Keep schedule in real-time sync with progressionState.settings.timetable
   useEffect(() => {
     if (progressionState?.settings?.timetable && Array.isArray(progressionState.settings.timetable) && progressionState.settings.timetable.length > 0) {
-      setSchedule(progressionState.settings.timetable.map((t: any, idx: number) => normalizeEngineTask(t, idx)));
+      const nextSchedule = progressionState.settings.timetable.map((t: any, idx: number) => normalizeEngineTask(t, idx));
+      const serialized = JSON.stringify(nextSchedule);
+      setSchedule(prev => (JSON.stringify(prev) === serialized ? prev : nextSchedule));
     }
   }, [progressionState?.settings?.timetable]);
 
@@ -279,7 +281,8 @@ export function EngineCard() {
   useEffect(() => {
     const handleTimetableSync = () => {
       const fresh = getStoredTimetableTasks(userId, progressionState?.displayName, progressionState?.settings?.timetable);
-      setSchedule(fresh);
+      const serialized = JSON.stringify(fresh);
+      setSchedule(prev => (JSON.stringify(prev) === serialized ? prev : fresh));
     };
 
     window.addEventListener('quantum_config_updated', handleTimetableSync);
@@ -886,10 +889,10 @@ export function EngineCard() {
       if (current) {
         const isCurrentCompleted = executedTaskIds.some(id => String(id) === String(current.id));
         if (isCurrentCompleted) {
-          setActiveTask(null);
-          setSystemState('optimal');
+          setActiveTask(prev => (prev === null ? prev : null));
+          setSystemState(prev => (prev === 'optimal' ? prev : 'optimal'));
         } else {
-          setActiveTask(current);
+          setActiveTask(prev => (prev && String(prev.id) === String(current.id) && prev.start === current.start && prev.end === current.end ? prev : current));
           
           // 2. Auto-transition when next scheduled task starts and previous session is active on a different task
           if (isSessionActiveRef.current && sessionTaskIdRef.current && String(current.id) !== String(sessionTaskIdRef.current)) {
@@ -915,7 +918,7 @@ export function EngineCard() {
           }
         }
       } else {
-        setActiveTask(null);
+        setActiveTask(prev => (prev === null ? prev : null));
         if (skipBehindCheck) {
           setSystemState('idle');
         } else {
@@ -1054,7 +1057,10 @@ export function EngineCard() {
         } catch {}
       }
       if (merged.length > 0) {
-        setExecutedTaskIds(prev => Array.from(new Set([...prev.map(String), ...merged])));
+        setExecutedTaskIds(prev => {
+          const next = Array.from(new Set([...prev.map(String), ...merged]));
+          return JSON.stringify(prev.map(String)) === JSON.stringify(next) ? prev : next;
+        });
       }
     };
 

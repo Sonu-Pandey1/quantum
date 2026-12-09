@@ -593,7 +593,7 @@ function RadialRing({
 
 // ─── MAIN COMMAND DECK COMPONENT ───────────────────────────────────────
 export function CommandDeck({ onNavigate }: CommandDeckProps) {
-  const { state, addXp, updateProfile, refuelStreakShield, appendExecutionLog, evaluateDailyStreakQualification, claimTimetableTaskXp } = useProgression();
+  const { state, loading: progressionLoading, addXp, updateProfile, refuelStreakShield, appendExecutionLog, evaluateDailyStreakQualification, claimTimetableTaskXp } = useProgression();
   useEngagement();
   const todayStr = useMemo(() => toDateStr(new Date()), []);
   const dailyThoughtsList = useMemo(() => loadSavedThoughts(state.settings?.customThoughts), [state.settings?.customThoughts]);
@@ -632,12 +632,12 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   useEffect(() => {
     if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions)) {
-      setProtocols(
-        state.settings.bioMissions.map((m: BioMission) => ({
-          ...m,
-          completed: m.lastCompletedDate === todayStr ? (m.completed ?? false) : false
-        }))
-      );
+      const mapped = state.settings.bioMissions.map((m: BioMission) => ({
+        ...m,
+        completed: m.lastCompletedDate === todayStr ? (m.completed ?? false) : false
+      }));
+      const serialized = JSON.stringify(mapped);
+      setProtocols(prev => (JSON.stringify(prev) === serialized ? prev : mapped));
     }
   }, [state.settings?.bioMissions, todayStr]);
 
@@ -1898,11 +1898,25 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   // Sync timeline and todos when config is updated or user logs in
   useEffect(() => {
+    const syncSafeTimeline = () => {
+      const nextTimeline = loadTodayTimeline(authUserId, uid, state.settings?.timetable, state.settings?.execution_logs);
+      const serializedTimeline = JSON.stringify(nextTimeline);
+      setTimeline(prev => (JSON.stringify(prev) === serializedTimeline ? prev : nextTimeline));
+    };
+    const syncSafeTodos = (next?: any[]) => {
+      const resolved = next ?? getSystemTodos(authUserId, uid, state.settings?.todos);
+      const serializedTodos = JSON.stringify(resolved);
+      setAllTodos(prev => (JSON.stringify(prev) === serializedTodos ? prev : resolved));
+    };
+
     const handleSync = () => {
-      setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable, state.settings?.execution_logs));
-      setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
+      syncSafeTimeline();
+      syncSafeTodos();
       const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
-      if (wkndRaw !== null) setFollowWeekendTimetable(wkndRaw === 'true');
+      if (wkndRaw !== null) {
+        const nextWknd = wkndRaw === 'true';
+        setFollowWeekendTimetable(prev => (prev === nextWknd ? prev : nextWknd));
+      }
       const isClaimed = [
         `quantum_pulse_bonus_${uid}_${todayStr}`,
         authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
@@ -1911,14 +1925,14 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
         `quantum_daily_bonus_default_${todayStr}`,
       ].filter(Boolean).some(k => localStorage.getItem(k as string) === 'true');
-      setBonusClaimed(isClaimed);
+      setBonusClaimed(prev => (prev === isClaimed ? prev : isClaimed));
     };
 
     const handleTodoUpdate = (e: any) => {
       if (e.detail && Array.isArray(e.detail)) {
-        setAllTodos(e.detail);
+        syncSafeTodos(e.detail);
       } else {
-        setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
+        syncSafeTodos();
       }
     };
 
@@ -1934,11 +1948,16 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       window.removeEventListener('quantum_todos_updated', handleTodoUpdate);
       window.removeEventListener('storage', handleSync);
     };
-  }, [authUserId, uid, state.settings?.todos, state.settings?.timetable, state.settings?.execution_logs]);
+  }, [authUserId, uid, todayStr, state.settings?.todos, state.settings?.timetable, state.settings?.execution_logs]);
 
   useEffect(() => {
-    setTimeline(loadTodayTimeline(authUserId, uid, state.settings?.timetable, state.settings?.execution_logs));
-    setAllTodos(getSystemTodos(authUserId, uid, state.settings?.todos));
+    const nextTimeline = loadTodayTimeline(authUserId, uid, state.settings?.timetable, state.settings?.execution_logs);
+    const serializedTimeline = JSON.stringify(nextTimeline);
+    setTimeline(prev => (JSON.stringify(prev) === serializedTimeline ? prev : nextTimeline));
+
+    const nextTodos = getSystemTodos(authUserId, uid, state.settings?.todos);
+    const serializedTodos = JSON.stringify(nextTodos);
+    setAllTodos(prev => (JSON.stringify(prev) === serializedTodos ? prev : nextTodos));
   }, [authUserId, uid, state.settings?.todos, state.settings?.timetable, state.settings?.execution_logs]);
 
 
@@ -2129,9 +2148,10 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   // Strict Streak Rule: Today's streak marks ONLY once Daily Bonus qualifies (>= 50% execution, scaled in Relax mode)
   useEffect(() => {
+    if (progressionLoading || todayFocus.totalActions === 0) return;
     const qualified = todayFocus.totalActions > 0 && todayFocus.pct >= 50;
     evaluateDailyStreakQualification(qualified, todayStr);
-  }, [todayFocus.pct, todayFocus.totalActions, todayStr, evaluateDailyStreakQualification]);
+  }, [progressionLoading, todayFocus.pct, todayFocus.totalActions, todayStr, evaluateDailyStreakQualification]);
 
   // Unified Weekly Target Ring (Habits + Scheduled Timetable Blocks + Protocol Deck Todos, Relax-scaled)
   const weeklyStats = useMemo(() => {

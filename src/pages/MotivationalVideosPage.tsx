@@ -262,7 +262,9 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
 
     // Record view in daily quota
     const recordResult = recordDailyReelView(currentVideo.id, userId);
-    setDailyViewedIds(getDailyViewedReelIds(userId));
+    const updatedViews = getDailyViewedReelIds(userId);
+    const serializedViews = JSON.stringify(updatedViews);
+    setDailyViewedIds(prev => (JSON.stringify(prev) === serializedViews ? prev : updatedViews));
 
     // Deduct dopamine cost if not yet deducted
     if (!currentVideo.xpDeducted) {

@@ -89,14 +89,17 @@ export function TheLab() {
 
   const [entries, setEntries] = useState<BioLedgerEntry[]>(() => readLedgerEntries(ledgerStorageKey));
 
+  const suppressSelfLedgerEventRef = useRef(false);
+
   // Re-hydrate safely whenever uid / state.settings.healthLedger resolves asynchronously (prevents empty 'operator' state from overwriting real entries)
   useEffect(() => {
     const targetKey = `quantum_health_ledger_${uid}`;
     if (hydratedLedgerUidRef.current !== targetKey || Array.isArray(state.settings?.healthLedger)) {
       const merged = readLedgerEntries(targetKey);
+      const nextSerialized = JSON.stringify(merged);
       hydratedLedgerUidRef.current = targetKey;
-      setEntries(merged);
-      localStorage.setItem(targetKey, JSON.stringify(merged));
+      localStorage.setItem(targetKey, nextSerialized);
+      setEntries(prev => (JSON.stringify(prev) === nextSerialized ? prev : merged));
     }
   }, [uid, state.settings?.healthLedger]);
 
@@ -115,7 +118,12 @@ export function TheLab() {
   useEffect(() => {
     if (hydratedLedgerUidRef.current !== ledgerStorageKey) return;
     localStorage.setItem(ledgerStorageKey, JSON.stringify(entries));
-    window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: entries }));
+    suppressSelfLedgerEventRef.current = true;
+    try {
+      window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: entries }));
+    } finally {
+      suppressSelfLedgerEventRef.current = false;
+    }
   }, [entries, ledgerStorageKey]);
 
   // Fetch real daily_biometrics rows from Supabase on mount
@@ -201,27 +209,36 @@ export function TheLab() {
   useEffect(() => {
     const syncFromExternalBio = (e?: any) => {
       if (e?.detail) {
-        setBioStats(prev => ({
-          weightKg: e.detail.weightKg !== undefined ? Number(e.detail.weightKg) : prev.weightKg,
-          waterLiters: e.detail.waterLiters !== undefined ? Number(e.detail.waterLiters) : prev.waterLiters,
-          sleepHours: e.detail.sleepHours !== undefined ? Number(e.detail.sleepHours) : prev.sleepHours,
-        }));
+        setBioStats(prev => {
+          const next = {
+            weightKg: e.detail.weightKg !== undefined ? Number(e.detail.weightKg) : prev.weightKg,
+            waterLiters: e.detail.waterLiters !== undefined ? Number(e.detail.waterLiters) : prev.waterLiters,
+            sleepHours: e.detail.sleepHours !== undefined ? Number(e.detail.sleepHours) : prev.sleepHours,
+          };
+          return next.weightKg === prev.weightKg && next.waterLiters === prev.waterLiters && next.sleepHours === prev.sleepHours ? prev : next;
+        });
       } else {
         const saved = localStorage.getItem(bioStorageKey);
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            setBioStats({
+            const next = {
               weightKg: Number(parsed.weightKg) || 0,
               waterLiters: Number(parsed.waterLiters) || 0,
               sleepHours: Number(parsed.sleepHours) || 0,
-            });
+            };
+            setBioStats(prev => (
+              next.weightKg === prev.weightKg && next.waterLiters === prev.waterLiters && next.sleepHours === prev.sleepHours ? prev : next
+            ));
           } catch {}
         }
       }
     };
     const syncFromLedger = () => {
-      setEntries(readLedgerEntries());
+      if (suppressSelfLedgerEventRef.current) return;
+      const latest = readLedgerEntries();
+      const nextSerialized = JSON.stringify(latest);
+      setEntries(prev => (JSON.stringify(prev) === nextSerialized ? prev : latest));
     };
     window.addEventListener('quantum_bio_updated', syncFromExternalBio);
     window.addEventListener('quantum_health_ledger_updated', syncFromLedger);
@@ -287,12 +304,12 @@ export function TheLab() {
 
   useEffect(() => {
     if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions)) {
-      setProtocols(
-        state.settings.bioMissions.map((m: BioMission) => ({
-          ...m,
-          completed: m.lastCompletedDate === todayDateStr ? (m.completed ?? false) : false
-        }))
-      );
+      const mapped = state.settings.bioMissions.map((m: BioMission) => ({
+        ...m,
+        completed: m.lastCompletedDate === todayDateStr ? (m.completed ?? false) : false
+      }));
+      const serialized = JSON.stringify(mapped);
+      setProtocols(prev => (JSON.stringify(prev) === serialized ? prev : mapped));
     }
   }, [state.settings?.bioMissions, todayDateStr]);
 

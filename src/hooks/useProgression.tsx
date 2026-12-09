@@ -11,145 +11,40 @@ import {
   dedupeExecutionLogs,
   normalizeExecutionTaskId,
   appendLocalActivityLog,
+  readLocalActivityLogs,
   getLocalDateString,
 } from '../lib/utils';
 import {
+  MIN_LEVEL,
+  MAX_LEVEL,
   ASCENSION_RANKS,
   xpForLevel,
   rawLevelFromXp,
   calculateLevel,
   getRankForLevel,
   getLevelProgress,
+  computeConsecutiveActiveStreak,
+  resolveStreakQualification,
+  BADGES,
+  checkBadgeTriggers,
+  type Badge,
 } from '../lib/progression';
 
 export type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind';
 
 export {
+  MIN_LEVEL,
+  MAX_LEVEL,
   ASCENSION_RANKS,
   xpForLevel,
   rawLevelFromXp,
   calculateLevel,
   getRankForLevel,
   getLevelProgress,
+  BADGES,
+  checkBadgeTriggers,
+  type Badge,
 };
-// ── Badge definitions — auto-awarded when totalXp / totalLevel hits threshold ─
-export interface Badge {
-  id: string;
-  name: string;
-  desc: string;
-  icon: string;
-  category?: 'xp' | 'level' | 'streak' | 'protocol' | 'action';
-  requiredLevel?: number;
-  requiredXp?: number;
-  requiredStreak?: number;
-}
-
-export const BADGES: Badge[] = [
-  // ── XP milestones
-  { id: 'first_xp',       name: 'First Step',         desc: 'Earn your first XP',                    icon: '⚡', category: 'xp', requiredXp: 1 },
-  { id: 'xp_100',         name: 'Century',             desc: 'Earn 100 total XP',                     icon: '💯', category: 'xp', requiredXp: 100 },
-  { id: 'xp_500',         name: 'Rising Star',         desc: 'Earn 500 total XP',                     icon: '🌟', category: 'xp', requiredXp: 500 },
-  { id: 'xp_1000',        name: 'Power User',          desc: 'Earn 1,000 total XP',                   icon: '🔋', category: 'xp', requiredXp: 1000 },
-  { id: 'xp_2500',        name: 'Grinder',             desc: 'Earn 2,500 total XP',                   icon: '⚙️', category: 'xp', requiredXp: 2500 },
-  { id: 'xp_5000',        name: 'Momentum Engine',     desc: 'Earn 5,000 total XP',                   icon: '🚀', category: 'xp', requiredXp: 5000 },
-  { id: 'xp_10000',       name: 'XP Titan',            desc: 'Earn 10,000 total XP',                  icon: '🏆', category: 'xp', requiredXp: 10000 },
-  { id: 'xp_25000',       name: 'Quantum Grinder',     desc: 'Earn 25,000 total XP',                  icon: '💎', category: 'xp', requiredXp: 25000 },
-  { id: 'xp_50000',       name: 'Legend Status',       desc: 'Earn 50,000 total XP',                  icon: '👑', category: 'xp', requiredXp: 50000 },
-  { id: 'xp_100000',      name: 'Transcendent',        desc: 'Earn 100,000 total XP',                 icon: '🌌', category: 'xp', requiredXp: 100000 },
-  // ── Level milestones
-  { id: 'lvl_3',          name: 'Getting Started',     desc: 'Reach Level 3',                         icon: '🌱', category: 'level', requiredLevel: 3 },
-  { id: 'lvl_5',          name: 'Apprentice',          desc: 'Reach Level 5',                         icon: '🎯', category: 'level', requiredLevel: 5 },
-  { id: 'lvl_10',         name: 'Specialist',          desc: 'Reach Level 10',                        icon: '🔵', category: 'level', requiredLevel: 10 },
-  { id: 'lvl_15',         name: 'Rising Analyst',      desc: 'Reach Level 15',                        icon: '📊', category: 'level', requiredLevel: 15 },
-  { id: 'lvl_20',         name: 'Analyst',             desc: 'Reach Level 20',                        icon: '🟣', category: 'level', requiredLevel: 20 },
-  { id: 'lvl_30',         name: 'Commander',           desc: 'Reach Level 30',                        icon: '⚔️', category: 'level', requiredLevel: 30 },
-  { id: 'lvl_45',         name: 'Elite Vanguard',      desc: 'Reach Level 45',                        icon: '🦅', category: 'level', requiredLevel: 45 },
-  { id: 'lvl_60',         name: 'Grandmaster',         desc: 'Reach Level 60',                        icon: '🧠', category: 'level', requiredLevel: 60 },
-  { id: 'lvl_80',         name: 'Legend',              desc: 'Reach Level 80',                        icon: '🌠', category: 'level', requiredLevel: 80 },
-  { id: 'lvl_100',        name: 'Mythic',              desc: 'Reach Level 100',                       icon: '🌌', category: 'level', requiredLevel: 100 },
-  // ── Streak milestones
-  { id: 'streak_2',       name: 'Back to Back',        desc: '2-day activity streak',                 icon: '✌️', category: 'streak', requiredStreak: 2 },
-  { id: 'streak_3',       name: 'On a Roll',           desc: '3-day activity streak',                 icon: '🔥', category: 'streak', requiredStreak: 3 },
-  { id: 'streak_7',       name: 'Week Warrior',        desc: '7-day activity streak',                 icon: '📅', category: 'streak', requiredStreak: 7 },
-  { id: 'streak_14',      name: 'Two-Week Titan',      desc: '14-day activity streak',                icon: '🔗', category: 'streak', requiredStreak: 14 },
-  { id: 'streak_30',      name: 'Iron Discipline',     desc: '30-day activity streak',                icon: '🧲', category: 'streak', requiredStreak: 30 },
-  { id: 'streak_60',      name: 'Unstoppable',         desc: '60-day activity streak',                icon: '🌪️', category: 'streak', requiredStreak: 60 },
-  // ── Timetable / consistency
-  { id: 'timetable_pro',  name: 'Timetable Pro',       desc: 'Claim your first daily timetable bonus', icon: '📋', category: 'protocol' },
-  { id: 'perfectionist',  name: 'Perfectionist',       desc: 'Complete 100% of a day\'s tasks',       icon: '✨', category: 'protocol' },
-  { id: 'disciplined',    name: 'Disciplined',         desc: 'Complete 80%+ tasks 5 days',            icon: '🎖️', category: 'protocol' },
-  { id: 'weekend_warrior',name: 'Weekend Warrior',     desc: 'Complete 80%+ tasks on a weekend',      icon: '🏖️', category: 'protocol' },
-  { id: 'consistency_10', name: 'Consistent',          desc: 'Use timetable 10 days in a row',        icon: '📆', category: 'protocol' },
-  // ── Action-specific
-  { id: 'first_solve',    name: 'First Blood',         desc: 'Solve your first question',             icon: '🩸', category: 'action' },
-  { id: 'speed_demon',    name: 'Speed Demon',         desc: 'Earn a speed bonus on an answer',       icon: '💨', category: 'action' },
-  { id: 'logic_master',   name: 'Logic Master',        desc: 'Complete a Logic Hub problem',          icon: '🧩', category: 'action' },
-  { id: 'pattern_eye',    name: 'Pattern Eye',         desc: 'Complete a Pattern Dojo session',       icon: '👁️', category: 'action' },
-  { id: 'lab_rat',        name: 'Lab Rat',             desc: 'Complete a Bio-Mission',                icon: '🔬', category: 'action' },
-  { id: 'night_owl',      name: 'Night Owl',           desc: 'Execute protocol after 10 PM',          icon: '🦉', category: 'action' },
-  { id: 'early_bird',     name: 'Early Bird',          desc: 'Execute protocol before 6 AM',          icon: '🐦', category: 'action' },
-  { id: 'engine_master',  name: 'Engine Master',       desc: 'Complete a Progression Engine task',    icon: '⚙️', category: 'action' },
-  { id: 'practice_10',    name: 'Practice Addict',     desc: 'Solve 10 practice questions',           icon: '📝', category: 'action' },
-  { id: 'deep_focus',     name: 'Deep Focus',          desc: 'Log a 60+ minute study task',           icon: '🧘', category: 'action' },
-];
-
-// Map badge id → condition checker (returns true if user qualifies for the badge)
-export function checkBadgeTriggers(
-  badgeId: string,
-  opts: { totalXp: number; newTotalXp: number; oldLevel: number; newLevel: number; streak: number; actionType: string; }
-): boolean {
-  const { newTotalXp, newLevel, streak, actionType } = opts;
-  const hour = new Date().getHours();
-  switch (badgeId) {
-    // XP
-    case 'first_xp':       return newTotalXp > 0;
-    case 'xp_100':         return newTotalXp >= 100;
-    case 'xp_500':         return newTotalXp >= 500;
-    case 'xp_1000':        return newTotalXp >= 1000;
-    case 'xp_2500':        return newTotalXp >= 2500;
-    case 'xp_5000':        return newTotalXp >= 5000;
-    case 'xp_10000':       return newTotalXp >= 10000;
-    case 'xp_25000':       return newTotalXp >= 25000;
-    case 'xp_50000':       return newTotalXp >= 50000;
-    case 'xp_100000':      return newTotalXp >= 100000;
-    // Levels
-    case 'lvl_3':          return newLevel >= 3;
-    case 'lvl_5':          return newLevel >= 5;
-    case 'lvl_10':         return newLevel >= 10;
-    case 'lvl_15':         return newLevel >= 15;
-    case 'lvl_20':         return newLevel >= 20;
-    case 'lvl_30':         return newLevel >= 30;
-    case 'lvl_45':         return newLevel >= 45;
-    case 'lvl_60':         return newLevel >= 60;
-    case 'lvl_80':         return newLevel >= 80;
-    case 'lvl_100':        return newLevel >= 100;
-    // Streaks
-    case 'streak_2':       return streak >= 2;
-    case 'streak_3':       return streak >= 3;
-    case 'streak_7':       return streak >= 7;
-    case 'streak_14':      return streak >= 14;
-    case 'streak_30':      return streak >= 30;
-    case 'streak_60':      return streak >= 60;
-    // Timetable
-    case 'timetable_pro':  return actionType.startsWith('timetable_');
-    case 'perfectionist':  return actionType === 'timetable_perfect';
-    case 'disciplined':    return actionType === 'timetable_disciplined' || actionType === 'timetable_perfect';
-    case 'weekend_warrior':return actionType.startsWith('timetable_') && (new Date().getDay() === 0 || new Date().getDay() === 6);
-    case 'consistency_10': return streak >= 10 && actionType.startsWith('timetable_');
-    // Actions
-    case 'first_solve':    return actionType.includes('Solved') || actionType.includes('Practice');
-    case 'speed_demon':    return actionType.includes('Speed');
-    case 'logic_master':   return actionType.startsWith('Logic:');
-    case 'pattern_eye':    return actionType.startsWith('Completed Dojo');
-    case 'lab_rat':        return actionType.startsWith('Lab:');
-    case 'engine_master':  return actionType.startsWith('Engine:') || actionType.startsWith('Mind:');
-    case 'practice_10':    return newTotalXp >= 500 && (actionType.includes('Practice') || actionType.includes('Solved'));
-    case 'deep_focus':     return actionType.includes('60min') || actionType.includes('deep_focus');
-    case 'night_owl':      return (hour >= 22 || hour < 4) && newTotalXp > 0;
-    case 'early_bird':     return hour < 6 && hour >= 4 && newTotalXp > 0;
-    default: return false;
-  }
-}
 
 export interface Buff {
   id: string;
@@ -580,10 +475,11 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
                 if (decayTotal > 0) {
                   const newTotal = Math.max(0, dbTotalXp - decayTotal);
-                  const updatedSettingsWithDecay = {
+                  const updatedSettingsWithDecay: any = {
                     ...dbSettings,
                     streakShields: 0,
                     lastDecayDate: todayStr,
+                    lastStreakQualifiedDate: null,
                     activeSlumpNotice: {
                       missedDays,
                       unshieldedDays,
@@ -592,6 +488,8 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                       date: todayStr,
                     }
                   };
+                  delete updatedSettingsWithDecay.streakBeforeToday;
+                  delete updatedSettingsWithDecay.lastActivityBeforeToday;
 
                   setPillarXp(decayedPillars);
                   setTotalXp(newTotal);
@@ -899,45 +797,55 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     }
     const activeUid = userId || 'default';
     const currentSettings = settingsRef.current || {};
-    const prevQualifiedToday = currentSettings.lastStreakQualifiedDate === today || lastActivityRef.current === today;
 
     if (qualified) {
-      if (prevQualifiedToday) return; // Already marked today!
-
       const prevStreak = streakCountRef.current;
       const prevLastAct = lastActivityRef.current;
-      let nextStreak = prevStreak;
-      let shieldUsed = false;
-      let nextShields = currentSettings.streakShields !== undefined
-        ? Number(currentSettings.streakShields)
-        : Math.min(3, Math.floor(prevStreak / 7));
 
-      if (prevLastAct) {
-        const diffDays = differenceInCalendarDays(parseISO(today), parseISO(prevLastAct));
-        if (diffDays === 1) {
-          nextStreak = prevStreak + 1;
-        } else if (diffDays > 1) {
-          const missedDays = diffDays - 1;
-          if (missedDays <= nextShields && nextShields > 0) {
-            shieldUsed = true;
-            nextStreak = prevStreak + 1;
-            nextShields = Math.max(0, nextShields - missedDays);
-            notifier.recordEvent('Streak Shield Activated', `Consumed ${missedDays} shield(s) to protect ${nextStreak}-day streak`, 'shield-used');
-            import('react-hot-toast').then(({ default: toast }) => {
-              toast.success(`🛡️ Streak Shield Activated! Consumed ${missedDays} shield(s) to protect your ${nextStreak}-day streak!`, {
-                icon: '🛡️',
-                duration: 5000,
-              });
-            }).catch(() => {});
-          } else {
-            nextStreak = 1;
-            notifier.recordEvent('Streak Reset', `Streak reset to Day 1 after ${missedDays} missed day(s) without shields`, 'streak-reset');
+      // Gather known local active dates so streak === 0 can immediately recover prior consecutive days
+      const localActiveDates: string[] = [];
+      try {
+        readLocalActivityLogs(activeUid).forEach((item: any) => {
+          if (Number(item?.xp_earned) > 0 && item?.created_at) {
+            const d = getLocalDateString(new Date(item.created_at));
+            if (d) localActiveDates.push(d);
           }
-        } else {
-          nextStreak = Math.max(1, prevStreak);
-        }
-      } else {
-        nextStreak = 1;
+        });
+        (Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : []).forEach((ex: any) => {
+          if (ex?.date && (ex?.status === 'completed' || Number(ex?.xp_earned) > 0)) {
+            localActiveDates.push(String(ex.date));
+          }
+        });
+      } catch {}
+
+      const qual = resolveStreakQualification({
+        today,
+        currentStreak: prevStreak,
+        lastQualifiedDate: currentSettings.lastStreakQualifiedDate,
+        lastActivityDate: prevLastAct,
+        lastActivityBeforeToday: currentSettings.lastActivityBeforeToday,
+        streakShields: currentSettings.streakShields,
+        historicalActiveDates: localActiveDates,
+      });
+
+      if (qual.alreadyQualified) return;
+
+      const nextStreak = qual.nextStreak;
+      const shieldUsed = qual.shieldUsed;
+      let nextShields = qual.nextShields;
+
+      if (shieldUsed) {
+        notifier.recordEvent('Streak Shield Activated', `Consumed ${qual.missedDays} shield(s) to protect ${nextStreak}-day streak`, 'shield-used');
+        import('react-hot-toast').then(({ default: toast }) => {
+          toast.success(`🛡️ Streak Shield Activated! Consumed ${qual.missedDays} shield(s) to protect your ${nextStreak}-day streak!`, {
+            icon: '🛡️',
+            duration: 5000,
+          });
+        }).catch(() => {});
+      } else if (qual.streakReset) {
+        notifier.recordEvent('Streak Reset', `Streak reset to Day 1 after ${qual.missedDays} missed day(s) without shields`, 'streak-reset');
+      } else if (qual.recoveredHistorical) {
+        notifier.recordEvent('Streak Recovered', `Restored ${nextStreak}-day consecutive streak from verified activity history`, 'streak-recover');
       }
 
       // Auto-award free Streak Shield every 7 consecutive days (capped at 3)
@@ -952,12 +860,17 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         }).catch(() => {});
       }
 
+      const prevAnchor =
+        currentSettings.lastStreakQualifiedDate && currentSettings.lastStreakQualifiedDate < today
+          ? currentSettings.lastStreakQualifiedDate
+          : (prevLastAct && prevLastAct < today ? prevLastAct : currentSettings.lastActivityBeforeToday || null);
+
       const updatedSettings = {
         ...currentSettings,
         streakShields: nextShields,
         lastStreakQualifiedDate: today,
         streakBeforeToday: prevStreak,
-        lastActivityBeforeToday: prevLastAct,
+        lastActivityBeforeToday: prevAnchor,
         ...(shieldUsed ? { lastShieldUsedDate: today } : {}),
       };
 
@@ -1532,18 +1445,22 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const [logsRes, bonusRes, execsRes, logicRes, profRes] = await Promise.all([
+        const [logsRes, bonusRes, execsRes, logicRes, profRes, dailyActRes, completionsRes] = await Promise.all([
           supabase.from('activity_logs').select('id, action_type, pillar, xp_earned, created_at').eq('user_id', userId).order('created_at', { ascending: true }).limit(1000),
           supabase.from('daily_bonus_log').select('date, tier, bonus_multiplier, created_at').eq('user_id', userId),
           supabase.from('executions').select('id, task_id, date_string, executed_at').eq('user_id', userId),
           supabase.from('logic_xp').select('id, problem_name, xp_gained, created_at').eq('user_id', userId),
-          supabase.from('profiles').select('total_xp, pillar_xp, settings').eq('id', userId).single(),
+          supabase.from('profiles').select('total_xp, pillar_xp, streak_count, last_activity_date, settings').eq('id', userId).single(),
+          supabase.from('daily_activity').select('date, activity_count, xp_earned').eq('user_id', userId),
+          supabase.from('daily_completions').select('date, completed').eq('user_id', userId),
         ]);
 
         const dbLogs: any[] = Array.isArray(logsRes.data) ? logsRes.data : [];
         const dbBonuses: any[] = Array.isArray(bonusRes.data) ? bonusRes.data : [];
         const dbExecs: any[] = Array.isArray(execsRes.data) ? execsRes.data : [];
         const dbLogic: any[] = Array.isArray(logicRes.data) ? logicRes.data : [];
+        const dbDailyAct: any[] = Array.isArray(dailyActRes.data) ? dailyActRes.data : [];
+        const dbCompletions: any[] = Array.isArray(completionsRes.data) ? completionsRes.data : [];
         const timetableList: any[] = Array.isArray(profRes.data?.settings?.timetable)
           ? profRes.data.settings.timetable
           : Array.isArray(settingsRef.current?.timetable) ? settingsRef.current.timetable : [];
@@ -1697,8 +1614,49 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         const oldLevel = calculateLevel(currentTotal, baselineLevelRef.current);
         const newLevel = calculateLevel(reconciledTotal, baselineLevelRef.current);
 
+        // Compute verifiable consecutive active streak days ending today or yesterday
+        const todayStr = getLocalDateString();
+        const qualifyingDates = new Set<string>();
+        dbBonuses.forEach(b => { if (b?.date) qualifyingDates.add(String(b.date).slice(0, 10)); });
+        dbDailyAct.forEach(d => {
+          if (d?.date && ((Number(d.activity_count) || 0) > 0 || (Number(d.xp_earned) || 0) > 0)) {
+            qualifyingDates.add(String(d.date).slice(0, 10));
+          }
+        });
+        dbCompletions.forEach(c => {
+          if (c?.date && c.completed !== false) qualifyingDates.add(String(c.date).slice(0, 10));
+        });
+        dbExecs.forEach(ex => {
+          const d = ex?.date_string || (ex?.executed_at ? getLocalDateString(new Date(ex.executed_at)) : '');
+          if (d) qualifyingDates.add(String(d).slice(0, 10));
+        });
+        execLogsFromSettings.forEach(ex => {
+          if (ex?.date && ex?.status !== 'skipped') qualifyingDates.add(String(ex.date).slice(0, 10));
+        });
+        allLogs.forEach(l => {
+          const actionLower = String(l?.action_type || '').toLowerCase();
+          if (
+            Number(l?.xp_earned) > 0 &&
+            l?.created_at &&
+            !actionLower.includes('[audit sync]') &&
+            !actionLower.includes('stagnation decay')
+          ) {
+            const d = getLocalDateString(new Date(l.created_at));
+            if (d) qualifyingDates.add(d);
+          }
+        });
+        const { streak: verifiableStreak, latestActiveDate } = computeConsecutiveActiveStreak(Array.from(qualifyingDates), todayStr);
+        const dbCurrentStreak = Math.max(0, Number(profRes.data?.streak_count ?? streakCountRef.current) || 0);
+        const reconciledStreak = Math.max(dbCurrentStreak, verifiableStreak);
+        const recoveredStreakDelta = Math.max(0, reconciledStreak - dbCurrentStreak);
+        const currentLastAct = profRes.data?.last_activity_date || lastActivityRef.current || null;
+        const reconciledLastAct = latestActiveDate && (!currentLastAct || latestActiveDate > currentLastAct)
+          ? latestActiveDate
+          : currentLastAct;
+
         if (
           recoveredXp > 0 ||
+          recoveredStreakDelta > 0 ||
           reconciledPillars.Study !== currentPillars.Study ||
           reconciledPillars.Health !== currentPillars.Health ||
           reconciledPillars.Finance !== currentPillars.Finance ||
@@ -1709,25 +1667,49 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           pillarXpRef.current = reconciledPillars;
           totalXpRef.current = reconciledTotal;
 
+          if (reconciledStreak > dbCurrentStreak) {
+            setStreakCount(reconciledStreak);
+            streakCountRef.current = reconciledStreak;
+          }
+          if (reconciledLastAct && reconciledLastAct !== lastActivityRef.current) {
+            setLastActivityDate(reconciledLastAct);
+            lastActivityRef.current = reconciledLastAct;
+          }
+
           try {
             const progSnap = JSON.stringify({
               totalXp: reconciledTotal,
               pillarXp: reconciledPillars,
-              streakCount: streakCountRef.current,
-              lastActivityDate: lastActivityRef.current,
+              streakCount: reconciledStreak,
+              lastActivityDate: reconciledLastAct,
             });
             localStorage.setItem(`quantum_progression_${activeUid}`, progSnap);
             localStorage.setItem('quantum_progression_default', progSnap);
           } catch {}
 
-          const cleanSettings = { ...(profRes.data?.settings || settingsRef.current || {}) };
+          const cleanSettings: any = { ...(profRes.data?.settings || settingsRef.current || {}) };
           delete cleanSettings.activeSlumpNotice;
+          if (reconciledStreak > dbCurrentStreak && latestActiveDate) {
+            cleanSettings.lastStreakQualifiedDate = latestActiveDate;
+            setSettings(cleanSettings);
+            settingsRef.current = cleanSettings;
+          }
 
           await supabase.from('profiles').update({
             total_xp: reconciledTotal,
             pillar_xp: reconciledPillars,
+            streak_count: reconciledStreak,
+            last_activity_date: reconciledLastAct,
             settings: cleanSettings,
           }).eq('id', userId);
+
+          if (recoveredStreakDelta > 0) {
+            notifier.recordEvent(
+              'Streak Restored',
+              `Restored ${reconciledStreak}-day streak from verified multi-day completion logs (+${recoveredStreakDelta}d)`,
+              'streak-recover'
+            );
+          }
 
           if (recoveredXp > 0) {
             // Log a 0-XP idempotent audit checkpoint so sum(activity_logs) never inflates on repeat runs
@@ -1769,7 +1751,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               newTotalXp: reconciledTotal,
               oldLevel,
               newLevel,
-              streak: streakCountRef.current,
+              streak: reconciledStreak,
               actionType: 'reconcile_audit',
             })
           );
@@ -1788,12 +1770,15 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        const msg =
-          missingLogInserts.length > 0 || recoveredXp > 0
-            ? `Reconciled +${recoveredXp} XP and backfilled ${missingLogInserts.length} missing log(s).`
-            : `All ${allLogs.length} activity logs match your XP balance (${reconciledTotal.toLocaleString()} XP).`;
+        const msgParts: string[] = [];
+        if (recoveredXp > 0) msgParts.push(`+${recoveredXp} XP`);
+        if (recoveredStreakDelta > 0) msgParts.push(`${reconciledStreak}-day streak restored`);
+        if (missingLogInserts.length > 0) msgParts.push(`${missingLogInserts.length} missing log(s) backfilled`);
+        const msg = msgParts.length > 0
+          ? `Reconciled ${msgParts.join(', ')}.`
+          : `All ${allLogs.length} activity logs & ${reconciledStreak}-day streak verified (${reconciledTotal.toLocaleString()} XP).`;
 
-        if (!silent && (missingLogInserts.length > 0 || recoveredXp > 0)) {
+        if (!silent && msgParts.length > 0) {
           toast.success(`🔍 ${msg}`, { duration: 5000 });
         }
 
@@ -1899,10 +1884,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             const updLogs = Array.isArray(updates.settings.execution_logs) ? updates.settings.execution_logs : [];
             const safeLogs = dedupeExecutionLogs([...curLogs, ...updLogs]);
 
+            const finalLogs = safeLogs.length > 0 ? safeLogs : (updates.settings.execution_logs || curLogs);
+            const logsChanged = updates.settings.execution_logs !== undefined && JSON.stringify(finalLogs) !== JSON.stringify(curLogs);
+
             const mergedSettings = {
               ...curRef,
               ...updates.settings,
-              execution_logs: safeLogs.length > 0 ? safeLogs : (updates.settings.execution_logs || curLogs),
+              execution_logs: finalLogs,
             };
             setSettings(mergedSettings);
             settingsRef.current = mergedSettings;
@@ -1916,7 +1904,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                 localStorage.setItem(`quantum_timetable_${activeUid}`, JSON.stringify(mergedSettings.timetable));
               }
             } catch {}
-            if (typeof window !== 'undefined') {
+            if (typeof window !== 'undefined' && logsChanged) {
               window.dispatchEvent(new CustomEvent('quantum_execution_logs_updated', { detail: mergedSettings.execution_logs }));
             }
             if (updates.settings.baselineLevel !== undefined) {

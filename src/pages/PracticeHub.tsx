@@ -137,8 +137,9 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
         if (!q.expiresAt) return true;
         return new Date(q.expiresAt).getTime() > now;
       });
-      setDynamicQuestions(valid);
-      localStorage.setItem(`quantum_dynamic_quests_${userId}`, JSON.stringify(valid));
+      const serialized = JSON.stringify(valid);
+      setDynamicQuestions(prev => (JSON.stringify(prev) === serialized ? prev : valid));
+      localStorage.setItem(`quantum_dynamic_quests_${userId}`, serialized);
 
       const todayStr = getLocalDateString();
       const solvesKey = `quantum_ai_solves_today_${userId}_${todayStr}`;
@@ -1117,7 +1118,11 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
                     transition={{ duration: 1, ease: 'easeOut' }}
                   />
                 </div>
-                <div className="text-[10px] text-textMuted text-right mb-6">{Math.round(nextLevelXp - studyXp)} XP to Level {studyLevel + 1}</div>
+                <div className="text-[10px] text-textMuted text-right mb-6">
+                  {studyLevel >= 500
+                    ? 'Max Level 500 Achieved'
+                    : `${Math.max(0, Math.round(nextLevelXp - studyXp)).toLocaleString()} XP to Level ${studyLevel + 1}`}
+                </div>
 
                 <div className="grid grid-cols-3 gap-3 mb-4">
                   <div className="text-center p-3 rounded-2xl bg-white/[0.03] border border-white/5">
