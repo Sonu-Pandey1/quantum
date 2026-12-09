@@ -4,7 +4,7 @@ import { HeartPulse, Check, Activity } from 'lucide-react';
 import { audio } from '../lib/audio';
 import { useProgression } from '../hooks/useProgression';
 import { supabase } from '../lib/supabaseClient';
-import { getLocalDateString } from '../lib/utils';
+import { getLocalDateString, isAuthenticatedUid } from '../lib/utils';
 
 interface HabitTask {
   id: number;
@@ -93,7 +93,7 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
       }
 
       // Load real weight telemetry across the last 7 days
-      const ownerKey = state.displayName || uid;
+      const ownerKey = state.userId || state.displayName || uid;
       const weights: number[] = [];
       for (let i = 6; i >= 0; i--) {
         const d = new Date();
@@ -102,7 +102,7 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
         const rawBio =
           localStorage.getItem(`quantum_pulse_bio_${ownerKey}_${dStr}`) ||
           localStorage.getItem(`quantum_pulse_bio_${uid}_${dStr}`) ||
-          localStorage.getItem(`quantum_pulse_bio_default_${dStr}`);
+          (!isAuthenticatedUid(uid) ? localStorage.getItem(`quantum_pulse_bio_default_${dStr}`) : null);
         if (rawBio) {
           try {
             const parsed = JSON.parse(rawBio);

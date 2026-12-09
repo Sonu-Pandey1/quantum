@@ -9,7 +9,7 @@ import {
 import toast from 'react-hot-toast';
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
-import { cn } from '../lib/utils';
+import { cn, isAuthenticatedUid } from '../lib/utils';
 import { useProgression } from '../hooks/useProgression';
 import { getGeminiApiKey, setGeminiApiKey, testGeminiApiKey } from '../lib/aiService';
 
@@ -121,13 +121,16 @@ export function ControlRoom() {
     if (state.settings?.timetable && Array.isArray(state.settings.timetable) && state.settings.timetable.length > 0) {
       return state.settings.timetable;
     }
-    // 2. Local storage keys
+    // 2. Local storage keys (isolated from _default when authenticated)
     if (typeof window !== 'undefined') {
-      const fallbackKeys = [
-        `quantum_timetable_${state.displayName || ''}`,
-        'quantum_timetable_default',
-        'quantum_timetable',
-      ];
+      const uidForFallback = state.userId || '';
+      const fallbackKeys = isAuthenticatedUid(uidForFallback)
+        ? [`quantum_timetable_${uidForFallback}`]
+        : [
+            `quantum_timetable_${state.displayName || ''}`,
+            'quantum_timetable_default',
+            'quantum_timetable',
+          ];
       for (const fk of fallbackKeys) {
         const raw = localStorage.getItem(fk);
         if (raw && raw !== 'undefined' && raw !== 'null') {
@@ -215,13 +218,15 @@ export function ControlRoom() {
             }
 
             if (!loadedTimetable || loadedTimetable.length === 0) {
-              const fallbackKeys = [
-                `quantum_timetable_${uid}`,
-                userName ? `quantum_timetable_${userName}` : null,
-                state.displayName ? `quantum_timetable_${state.displayName}` : null,
-                'quantum_timetable_default',
-                'quantum_timetable',
-              ].filter(Boolean) as string[];
+              const fallbackKeys = isAuthenticatedUid(uid)
+                ? [`quantum_timetable_${uid}`]
+                : ([
+                    `quantum_timetable_${uid}`,
+                    userName ? `quantum_timetable_${userName}` : null,
+                    state.displayName ? `quantum_timetable_${state.displayName}` : null,
+                    'quantum_timetable_default',
+                    'quantum_timetable',
+                  ].filter(Boolean) as string[]);
               for (const fk of fallbackKeys) {
                 const raw = localStorage.getItem(fk);
                 if (raw && raw !== 'undefined' && raw !== 'null') {
@@ -311,13 +316,15 @@ export function ControlRoom() {
       }
 
       // 2. Local Fallback (for guests or failed DB fetch)
-      const localTimetableKeys = [
-        `quantum_timetable_${uid}`,
-        userName ? `quantum_timetable_${userName}` : null,
-        state.displayName ? `quantum_timetable_${state.displayName}` : null,
-        'quantum_timetable_default',
-        'quantum_timetable',
-      ].filter(Boolean) as string[];
+      const localTimetableKeys = isAuthenticatedUid(uid)
+        ? [`quantum_timetable_${uid}`]
+        : ([
+            `quantum_timetable_${uid}`,
+            userName ? `quantum_timetable_${userName}` : null,
+            state.displayName ? `quantum_timetable_${state.displayName}` : null,
+            'quantum_timetable_default',
+            'quantum_timetable',
+          ].filter(Boolean) as string[]);
       for (const ltk of localTimetableKeys) {
         const rawT = localStorage.getItem(ltk);
         if (rawT && rawT !== 'undefined' && rawT !== 'null') {
@@ -374,22 +381,24 @@ export function ControlRoom() {
 
       const uid = currentUid || 'default';
       
-      // Save Locally
+      // Save Locally (never pollute shared _default keys for authenticated users)
       localStorage.setItem(`quantum_timetable_${uid}`, JSON.stringify(tasks));
-      localStorage.setItem(`quantum_timetable_default`, JSON.stringify(tasks));
-      localStorage.setItem(`quantum_timetable`, JSON.stringify(tasks));
       localStorage.setItem(`quantum_habits_${uid}`, JSON.stringify(habits));
-      localStorage.setItem(`quantum_habits_default`, JSON.stringify(habits));
       localStorage.setItem(`quantum_roadmap_${uid}`, JSON.stringify(roadmap));
       localStorage.setItem(`quantum_todos_${uid}`, JSON.stringify(todos));
-      localStorage.setItem(`quantum_todos_default`, JSON.stringify(todos));
-      localStorage.setItem(`quantum_todos`, JSON.stringify(todos));
       localStorage.setItem(`quantum_weight_goal_${uid}`, weightGoal);
       localStorage.setItem(`quantum_sap_target_${uid}`, sapTarget);
       localStorage.setItem(`quantum_sunday_rest_${uid}`, sundayRest.toString());
-      if (userName) {
-        localStorage.setItem(`quantum_timetable_${userName}`, JSON.stringify(tasks));
-        localStorage.setItem(`quantum_todos_${userName}`, JSON.stringify(todos));
+      if (!isAuthenticatedUid(uid)) {
+        localStorage.setItem(`quantum_timetable_default`, JSON.stringify(tasks));
+        localStorage.setItem(`quantum_timetable`, JSON.stringify(tasks));
+        localStorage.setItem(`quantum_habits_default`, JSON.stringify(habits));
+        localStorage.setItem(`quantum_todos_default`, JSON.stringify(todos));
+        localStorage.setItem(`quantum_todos`, JSON.stringify(todos));
+        if (userName) {
+          localStorage.setItem(`quantum_timetable_${userName}`, JSON.stringify(tasks));
+          localStorage.setItem(`quantum_todos_${userName}`, JSON.stringify(todos));
+        }
       }
       setGeminiApiKey(geminiKey);
 
@@ -629,13 +638,15 @@ export function ControlRoom() {
     setTodos(updated);
     const uid = userId || 'default';
     localStorage.setItem(`quantum_todos_${uid}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_todos_default`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_todos`, JSON.stringify(updated));
-    if (userName) {
-      localStorage.setItem(`quantum_todos_${userName}`, JSON.stringify(updated));
-    }
-    if (state.displayName) {
-      localStorage.setItem(`quantum_todos_${state.displayName}`, JSON.stringify(updated));
+    if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem(`quantum_todos_default`, JSON.stringify(updated));
+      localStorage.setItem(`quantum_todos`, JSON.stringify(updated));
+      if (userName) {
+        localStorage.setItem(`quantum_todos_${userName}`, JSON.stringify(updated));
+      }
+      if (state.displayName) {
+        localStorage.setItem(`quantum_todos_${state.displayName}`, JSON.stringify(updated));
+      }
     }
 
     // Broadcast across entire app

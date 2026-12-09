@@ -509,7 +509,7 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
     const awarded = await addXp('Study', label, xpGained);
 
     // Cross-sync solved Arena challenge -> Study Habits + TargetsHub Milestone
-    const ownerUid = state.displayName || 'operator';
+    const ownerUid = state.userId || state.displayName || 'operator';
     syncHabitFromExternal(ownerUid, /study|coding|code|logic|algorithm|abap|system design|deep work|practice/i, getLocalDateString(), 'Study');
     await incrementMatchingTargetMilestone('Study', /coding|logic|algorithm|problem|challenge/i, 1, state.settings, updateProfile);
 

@@ -2101,4 +2101,125 @@ describe('Streak Recovery, Qualification Lockout Prevention & Event Loop Guards'
     simulateSyncEvent([{ id: '1', title: 'Sleep', value: 7.5 }, { id: '2', title: 'Workout', value: 45 }]);
     assert.equal(setCalls, 1);
   });
+
+  test('enforces strict >= 50% / Daily Bonus rule instead of counting <50% active days (calibrates 15d -> exact)', async () => {
+    const { computeStrictQualifiedStreak } = await import('../src/lib/progression.ts');
+
+    // Only Dec 6, 7, 8 had Daily Bonus or >= 50% (Dec 9 has <50% so far); older days <50% are excluded -> streak = 3 (never 15!)
+    const strict = computeStrictQualifiedStreak(['2026-12-06', '2026-12-07', '2026-12-08'], '2026-12-09');
+    assert.equal(strict.streak, 3);
+    assert.equal(strict.latestQualifiedDate, '2026-12-08');
+
+    // Once today (Dec 9) hits 50% or claims bonus, streak becomes 4
+    const withToday = computeStrictQualifiedStreak(['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09'], '2026-12-09');
+    assert.equal(withToday.streak, 4);
+    assert.equal(withToday.latestQualifiedDate, '2026-12-09');
+  });
+
+  test('isolates authenticated UUID localStorage activity logs from _default keys and clears shared caches on switch', async () => {
+    const utils = await import('../src/lib/utils.ts');
+    const storageMap = new Map<string, string>();
+    const prevLS = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = {
+      get length() { return storageMap.size; },
+      key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+      removeItem: (k: string) => storageMap.delete(k),
+    };
+
+    try {
+      const adminUid = '5c3a1a92-daf2-44dc-9f81-d67aed09794d';
+      const userBUid = 'be8ad126-91d2-4fc5-acb2-0a93fd98d00a';
+      assert.equal(utils.isAuthenticatedUid(adminUid), true);
+      assert.equal(utils.isAuthenticatedUid('operator'), false);
+      assert.equal(utils.isAuthenticatedUid('default'), false);
+
+      // Simulate stale shared defaults left in browser
+      storageMap.set('quantum_progression_default', JSON.stringify({ totalXp: 9999 }));
+      storageMap.set('quantum_profile_settings_default', JSON.stringify({ timetable: [{ title: 'Admin Secret' }] }));
+      storageMap.set('quantum_local_activity_default', JSON.stringify([{ id: 'leak-1', action_type: 'Leak', xp_earned: 500, pillar: 'Study', created_at: '2026-12-09T10:00:00Z' }]));
+
+      // Append authenticated user log -> must NOT touch _default or return _default leaks
+      utils.appendLocalActivityLog(adminUid, {
+        id: 'admin-1',
+        action_type: 'Admin Only',
+        xp_earned: 100,
+        pillar: 'Study',
+        created_at: '2026-12-09T11:00:00Z',
+      });
+      const adminLogs = utils.readLocalActivityLogs(adminUid);
+      assert.equal(adminLogs.length, 1);
+      assert.equal(adminLogs[0].id, 'admin-1');
+
+      const userBLogs = utils.readLocalActivityLogs(userBUid);
+      assert.equal(userBLogs.length, 0);
+
+      // Account switch scrub clears all _default shared state
+      utils.clearSharedDefaultStorageKeys();
+      assert.equal(storageMap.has('quantum_progression_default'), false);
+      assert.equal(storageMap.has('quantum_profile_settings_default'), false);
+      assert.equal(storageMap.has('quantum_local_activity_default'), false);
+      assert.equal(utils.readLocalActivityLogs(adminUid).length, 1);
+    } finally {
+      (globalThis as any).localStorage = prevLS;
+    }
+  });
+
+  test('enforces strict 1-day-max shield protection and rejects shields on 2+ continuous missed days', async () => {
+    const { resolveStreakQualification, computeStrictQualifiedStreak } = await import('../src/lib/progression.ts');
+
+    // 1. Single missed day (Dec 7 -> Dec 9, missed Dec 8 = 1 day) consumes 1 shield and continues streak
+    const oneDayMiss = resolveStreakQualification({
+      today: '2026-12-09',
+      currentStreak: 7,
+      lastQualifiedDate: '2026-12-07',
+      streakShields: 2,
+    });
+    assert.equal(oneDayMiss.shieldUsed, true);
+    assert.equal(oneDayMiss.missedDays, 1);
+    assert.equal(oneDayMiss.nextStreak, 8);
+    assert.equal(oneDayMiss.nextShields, 1);
+    assert.equal(oneDayMiss.streakReset, false);
+
+    // 2. Two continuous missed days (Dec 6 -> Dec 9, missed Dec 7 & 8 = 2 days) CANNOT use shields even if holding 3 shields!
+    const twoDaysMiss = resolveStreakQualification({
+      today: '2026-12-09',
+      currentStreak: 14,
+      lastQualifiedDate: '2026-12-06',
+      streakShields: 3,
+    });
+    assert.equal(twoDaysMiss.shieldUsed, false);
+    assert.equal(twoDaysMiss.missedDays, 2);
+    assert.equal(twoDaysMiss.nextStreak, 1);
+    assert.equal(twoDaysMiss.streakReset, true);
+
+    // 3. computeStrictQualifiedStreak: earns 1 shield at 7 days, bridges 1-day gap (Dec 8 missed), caps earned shields at 3
+    const sevenDaysPlusOneGap = [
+      '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07',
+      // Dec 8 missed -> 1-day gap covered by shield earned on Dec 7
+      '2026-12-09',
+    ];
+    const bridged = computeStrictQualifiedStreak(sevenDaysPlusOneGap, '2026-12-09');
+    assert.equal(bridged.streak, 8);
+    assert.equal(bridged.shieldsConsumed, 1);
+    assert.equal(bridged.shieldsRemaining, 0);
+
+    // 4. Two continuous missed days (Dec 8 & Dec 9 missed, qualified Dec 10) breaks even after 7-day shield
+    const twoDayBreak = computeStrictQualifiedStreak(
+      ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-10'],
+      '2026-12-10'
+    );
+    assert.equal(twoDayBreak.streak, 1);
+    assert.equal(twoDayBreak.shieldsRemaining, 0);
+
+    // 5. 28 consecutive days earns max 3 shields (1 per 7 days, capped at 3)
+    const monthDates = Array.from({ length: 28 }, (_, i) => {
+      const d = i + 1;
+      return `2026-11-${String(d).padStart(2, '0')}`;
+    });
+    const capped = computeStrictQualifiedStreak(monthDates, '2026-11-28');
+    assert.equal(capped.streak, 28);
+    assert.equal(capped.shieldsRemaining, 3);
+  });
 });

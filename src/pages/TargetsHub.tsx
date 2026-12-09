@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useTimetable } from '../hooks/useTimetable';
+import { isAuthenticatedUid } from '../lib/utils';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 
@@ -44,7 +45,7 @@ const DEFAULT_MILESTONES: PillarMilestone[] = [
 
 export function TargetsHub({ onBack }: { onBack?: () => void }) {
   const { state, updateProfile } = useProgression();
-  const userId = state.displayName || 'default';
+  const userId = state.userId || state.displayName || 'default';
   const { tasks } = useTimetable(userId, state.settings?.timetable);
 
   const [vision, setVision] = useState<MacroVision>(() => {
@@ -58,7 +59,7 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
     try {
       const localRaw =
         localStorage.getItem(`quantum_targets_milestones_${userId}`) ||
-        localStorage.getItem('quantum_targets_milestones_default');
+        (!isAuthenticatedUid(userId) ? localStorage.getItem('quantum_targets_milestones_default') : null);
       if (localRaw) {
         const parsed = JSON.parse(localRaw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -102,7 +103,9 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
     setMilestones(updatedMilestones);
     try {
       localStorage.setItem(`quantum_targets_milestones_${userId}`, JSON.stringify(updatedMilestones));
-      localStorage.setItem('quantum_targets_milestones_default', JSON.stringify(updatedMilestones));
+      if (!isAuthenticatedUid(userId)) {
+        localStorage.setItem('quantum_targets_milestones_default', JSON.stringify(updatedMilestones));
+      }
     } catch {}
     try {
       await updateProfile({

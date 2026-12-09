@@ -1,4 +1,5 @@
 import type { Pillar } from '../hooks/useProgression';
+import { isAuthenticatedUid } from './utils';
 
 export interface SyncedHabitResult {
   syncedHabitNames: string[];
@@ -22,7 +23,7 @@ export function syncHabitFromExternal(
 
   let habitsList: any[] = [];
   try {
-    const raw = localStorage.getItem(habitsKey) || localStorage.getItem('quantum_pulse_habits_operator');
+    const raw = localStorage.getItem(habitsKey) || (!isAuthenticatedUid(uid) ? localStorage.getItem('quantum_pulse_habits_operator') : null);
     if (raw) habitsList = JSON.parse(raw);
   } catch {}
 

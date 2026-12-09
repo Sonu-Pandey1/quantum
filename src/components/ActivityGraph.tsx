@@ -4,7 +4,7 @@ import { format, startOfWeek, addDays, isSameDay, parseISO } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Flame, Info, Calendar, Clock, Activity, X, Zap } from 'lucide-react';
 import { GraphSkeleton } from './Skeleton';
-import { dedupeExecutionLogs, getLocalDateString, readLocalActivityLogs } from '../lib/utils';
+import { dedupeExecutionLogs, getLocalDateString, isAuthenticatedUid, readLocalActivityLogs } from '../lib/utils';
 
 interface DayActivity {
   date: string;
@@ -121,7 +121,10 @@ export function ActivityGraph() {
     const localExecPerDay: Record<string, number> = {};
     try {
       const execSources: any[] = [];
-      for (const k of Array.from(new Set([user?.id ? `quantum_profile_settings_${user.id}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]))) {
+      const settingsKeys = isAuthenticatedUid(user?.id)
+        ? [`quantum_profile_settings_${user!.id}`]
+        : Array.from(new Set([user?.id ? `quantum_profile_settings_${user.id}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]));
+      for (const k of settingsKeys) {
         const raw = localStorage.getItem(k);
         if (raw) {
           const parsed = JSON.parse(raw);
@@ -185,10 +188,11 @@ export function ActivityGraph() {
       last = d;
     });
 
-    const effectiveStreak = Math.max(profile?.streak_count ?? 0, cur, longest > 0 ? 1 : 0);
-    setStats({ total, longestStreak: Math.max(longest, effectiveStreak) });
+    // Strict 50%+ Discipline Streak comes strictly from profiles.streak_count (NOT any 1-task active day)
+    const strictStreak = Number(profile?.streak_count ?? 0);
+    setStats({ total, longestStreak: Math.max(longest, strictStreak) });
     setActivityData(map);
-    setCurrentStreakCount(effectiveStreak);
+    setCurrentStreakCount(strictStreak);
     setLoading(false);
   }
 
@@ -238,7 +242,10 @@ export function ActivityGraph() {
     // Merge local deduplicated execution_logs (including Sleep & Bio-Telemetry) for that date
     try {
       const execSources: any[] = [];
-      for (const k of Array.from(new Set([user?.id ? `quantum_profile_settings_${user.id}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]))) {
+      const settingsKeys = isAuthenticatedUid(user?.id)
+        ? [`quantum_profile_settings_${user!.id}`]
+        : Array.from(new Set([user?.id ? `quantum_profile_settings_${user.id}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]));
+      for (const k of settingsKeys) {
         const raw = localStorage.getItem(k);
         if (raw) {
           const parsed = JSON.parse(raw);

@@ -14,7 +14,7 @@ function addDays(d: Date, n: number): Date {
 
 export function AnalyticsMatrix() {
   const { state } = useProgression();
-  const uid = state.displayName || 'operator';
+  const uid = state.userId || state.displayName || 'operator';
   const today = new Date();
   const todayStr = getLocalDateString(today);
 

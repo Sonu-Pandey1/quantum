@@ -289,6 +289,64 @@ export function dedupeExecutionLogs(logs: any[] = []): any[] {
   return kept;
 }
 
+export function isAuthenticatedUid(uid?: string | null): uid is string {
+  return Boolean(
+    uid &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(uid).trim())
+  );
+}
+
+export function clearSharedDefaultStorageKeys(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const exactSharedKeys = [
+      'quantum_progression_default',
+      'quantum_profile_settings_default',
+      'quantum_onboarding_default',
+      'quantum_local_activity_default',
+      'quantum_active_session_default',
+      'quantum_timetable_default',
+      'quantum_timetable',
+      'quantum_todos_default',
+      'quantum_todos',
+      'quantum_habits_default',
+      'quantum_habits',
+      'quantum_pulse_quicktodos_default',
+      'quantum_pulse_timeline_completions_default',
+      'quantum_pulse_energy_default',
+      'quantum_weekend_follow_default',
+      'quantum_weight_goal_default',
+      'quantum_weight_goal',
+      'quantum_sap_target_default',
+      'quantum_sap_target',
+      'quantum_roadmap',
+      'quantum_pending_sleep_confirm_default',
+      'quantum_ledger_target_default',
+      'quantum_targets_milestones_default',
+      'quantum_hard_streak_default',
+      'quantum_sync_queue',
+    ];
+    exactSharedKeys.forEach(k => localStorage.removeItem(k));
+
+    const prefixesToScrub = [
+      'quantum_pulse_bonus_default_',
+      'quantum_daily_bonus_default_',
+      'quantum_exec_default_',
+      'quantum_daily_completions_default_',
+      'quantum_pulse_bio_default_',
+      'quantum_exec_20',
+      'quantum_daily_completions_20',
+    ];
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (prefixesToScrub.some(p => k.startsWith(p))) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {}
+}
+
 export interface LocalActivityLogItem {
   id: string;
   action_type: string;
@@ -299,10 +357,9 @@ export interface LocalActivityLogItem {
 
 export function appendLocalActivityLog(uid: string | null | undefined, entry: LocalActivityLogItem): void {
   try {
-    const keys = Array.from(new Set([
-      uid ? `quantum_local_activity_${uid}` : null,
-      'quantum_local_activity_default',
-    ].filter(Boolean) as string[]));
+    const keys = isAuthenticatedUid(uid)
+      ? [`quantum_local_activity_${uid}`]
+      : ['quantum_local_activity_default'];
 
     for (const key of keys) {
       const raw = localStorage.getItem(key);
@@ -319,10 +376,12 @@ export function appendLocalActivityLog(uid: string | null | undefined, entry: Lo
 export function readLocalActivityLogs(uid?: string | null): LocalActivityLogItem[] {
   const merged: LocalActivityLogItem[] = [];
   const seen = new Set<string>();
-  const keys = Array.from(new Set([
-    uid ? `quantum_local_activity_${uid}` : null,
-    'quantum_local_activity_default',
-  ].filter(Boolean) as string[]));
+  const keys = isAuthenticatedUid(uid)
+    ? [`quantum_local_activity_${uid}`]
+    : Array.from(new Set([
+        uid ? `quantum_local_activity_${uid}` : null,
+        'quantum_local_activity_default',
+      ].filter(Boolean) as string[]));
 
   for (const key of keys) {
     try {

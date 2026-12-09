@@ -5,7 +5,7 @@ import { dedupeExecutionLogs, getLocalDateString, readLocalActivityLogs } from '
 export function GithubCard() {
   const { state } = useProgression();
   const executionLogs = dedupeExecutionLogs(state.settings?.execution_logs || []);
-  const localLogs = readLocalActivityLogs(state.displayName || 'default');
+  const localLogs = readLocalActivityLogs(state.userId || state.displayName || 'default');
 
   const dailyCounts: Record<string, number> = {};
   for (const log of executionLogs) {

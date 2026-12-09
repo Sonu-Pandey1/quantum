@@ -98,7 +98,7 @@ const QUICK_MOOD_OPTIONS = [
 
 export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) {
   const { state, deductXp, updateProfile } = useProgression();
-  const userId = state.displayName || 'operator';
+  const userId = state.userId || state.displayName || 'operator';
 
   // Video repository state - shuffled on mount so every open starts with fresh/different reels like YT & Insta
   const [videos, setVideos] = useState<MotivationalVideo[]>(() => {

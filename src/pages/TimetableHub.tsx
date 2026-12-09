@@ -46,7 +46,7 @@ const BADGE_LABELS: Record<string, string> = {
 
 export function TimetableHub() {
   const { state: progressionState, addXp, claimTimetableTaskXp } = useProgression();
-  const userId = progressionState?.displayName || 'default';
+  const userId = progressionState?.userId || progressionState?.displayName || 'default';
 
   const {
     tasks, completions, badges, loading, todayStats,

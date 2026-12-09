@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { formatDistanceToNow, parseISO, format } from 'date-fns';
-import { dedupeExecutionLogs, readLocalActivityLogs } from '../lib/utils';
+import { dedupeExecutionLogs, isAuthenticatedUid, readLocalActivityLogs } from '../lib/utils';
 
 export interface EngagementStats {
   currentLoginStreak: number;
@@ -78,7 +78,10 @@ export function useEngagement() {
 
     // Also ensure all execution_logs (including Sleep & Bio-Telemetry) appear in Engagement Activity Feed
     const execSources: any[] = [];
-    for (const k of Array.from(new Set([uid ? `quantum_profile_settings_${uid}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]))) {
+    const execKeys = isAuthenticatedUid(uid)
+      ? [`quantum_profile_settings_${uid}`]
+      : Array.from(new Set([uid ? `quantum_profile_settings_${uid}` : null, 'quantum_profile_settings_default'].filter(Boolean) as string[]));
+    for (const k of execKeys) {
       try {
         const raw = localStorage.getItem(k);
         if (raw) {

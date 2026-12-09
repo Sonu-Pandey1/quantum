@@ -27,7 +27,7 @@ const LEGACY_VAULT_SEED_IDS = new Set(['v-1', 'v-2', 'v-3']);
 export function Vault() {
   const { state, addXp, updateProfile } = useProgression();
   const { xp, level, displayName } = state;
-  const uid = displayName || 'operator';
+  const uid = state.userId || displayName || 'operator';
 
   // ── Financial Ledger State (Zero Fake Entries — Synced with Supabase) ──
   const storageKey = `quantum_vault_ledger_${uid}`;

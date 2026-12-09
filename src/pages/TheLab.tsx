@@ -54,7 +54,7 @@ function normalizeBioCategory(cat: string): BioCategory {
 export function TheLab() {
   const { state, addXp, updateProfile, appendExecutionLog } = useProgression();
   const { xp, level, archetype, goals, displayName } = state;
-  const uid = displayName || 'operator';
+  const uid = state.userId || displayName || 'operator';
 
   const todayDateStr = getLocalDateString();
 
@@ -252,7 +252,9 @@ export function TheLab() {
     setBioStats(prev => {
       const next = { ...prev, ...updated };
       localStorage.setItem(bioStorageKey, JSON.stringify(next));
-      localStorage.setItem(`quantum_pulse_bio_default_${todayDateStr}`, JSON.stringify(next));
+      if (!state.userId) {
+        localStorage.setItem(`quantum_pulse_bio_default_${todayDateStr}`, JSON.stringify(next));
+      }
       window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: next }));
 
       if (supabase) {
@@ -334,7 +336,7 @@ export function TheLab() {
   const weightGoalKg = Number(
     state.settings?.weightGoal ||
     localStorage.getItem(`quantum_weight_goal_${uid}`) ||
-    localStorage.getItem('quantum_weight_goal_default') ||
+    (!state.userId ? localStorage.getItem('quantum_weight_goal_default') : null) ||
     0
   );
 

@@ -15,6 +15,7 @@ import {
   buildExecutionLogId,
   normalizeExecutionTaskId,
   normalizeExecutionTitle,
+  isAuthenticatedUid,
 } from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
 import toast from 'react-hot-toast';
@@ -157,13 +158,15 @@ export function getStoredTimetableTasks(userId?: string | null, displayName?: st
     return settingsTimetable.map((t, idx) => normalizeEngineTask(t, idx));
   }
 
-  // 2. LocalStorage keys in order of precedence
-  const keys = [
-    userId && userId !== 'default' ? `quantum_timetable_${userId}` : null,
-    displayName ? `quantum_timetable_${displayName}` : null,
-    'quantum_timetable_default',
-    'quantum_timetable',
-  ].filter(Boolean) as string[];
+  // 2. LocalStorage keys strictly isolated per authenticated user
+  const keys = isAuthenticatedUid(userId)
+    ? [`quantum_timetable_${userId}`]
+    : ([
+        userId && userId !== 'default' ? `quantum_timetable_${userId}` : null,
+        displayName ? `quantum_timetable_${displayName}` : null,
+        'quantum_timetable_default',
+        'quantum_timetable',
+      ].filter(Boolean) as string[]);
 
   for (const k of keys) {
     const raw = localStorage.getItem(k);
@@ -248,7 +251,7 @@ export function EngineCard() {
 
   useEffect(() => {
     const handleEnergySync = (e?: any) => {
-      const mode = e?.detail || localStorage.getItem(`quantum_pulse_energy_${userId}`) || localStorage.getItem(`quantum_pulse_energy_default`) || 'normal';
+      const mode = e?.detail || localStorage.getItem(`quantum_pulse_energy_${userId}`) || (!isAuthenticatedUid(userId) ? localStorage.getItem('quantum_pulse_energy_default') : null) || 'normal';
       setEnergyMode(prev => (prev === mode ? prev : mode));
     };
     handleEnergySync();
@@ -302,6 +305,7 @@ export function EngineCard() {
 
     const loadExecutions = async () => {
       let uid: string = 'default';
+      let fetchedProfileSettings: any = null;
       if (supabase) {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
@@ -312,8 +316,9 @@ export function EngineCard() {
             // Check profiles settings first (highest authority for user configuration)
             let loaded: Task[] | null = null;
             const { data: profileData } = await supabase.from('profiles').select('settings').eq('id', uid).single();
-            if (profileData?.settings?.timetable && Array.isArray(profileData.settings.timetable) && profileData.settings.timetable.length > 0) {
-              loaded = profileData.settings.timetable.map((t: any, idx: number) => normalizeEngineTask(t, idx));
+            fetchedProfileSettings = profileData?.settings || null;
+            if (fetchedProfileSettings?.timetable && Array.isArray(fetchedProfileSettings.timetable) && fetchedProfileSettings.timetable.length > 0) {
+              loaded = fetchedProfileSettings.timetable.map((t: any, idx: number) => normalizeEngineTask(t, idx));
             } else {
               // Check timetable_tasks table in Supabase (from Timetable Builder)
               const { data: dbTasks } = await supabase
@@ -333,7 +338,6 @@ export function EngineCard() {
             if (loaded && loaded.length > 0) {
               setSchedule(loaded);
               localStorage.setItem(`quantum_timetable_${uid}`, JSON.stringify(loaded));
-              localStorage.setItem('quantum_timetable_default', JSON.stringify(loaded));
             }
           } catch (e) {
             console.warn("[EngineCard] Profile timetable fetch fallback:", e);
@@ -441,12 +445,20 @@ export function EngineCard() {
         }
       }
 
-      // Restore active session with overnight & previous-day reconciliation
+      // Restore active session from Supabase cloud first (survives deploys/devices), then localStorage
       const activeSessionKey = `quantum_active_session_${uid}`;
-      const savedSessionStr = localStorage.getItem(activeSessionKey);
-      if (savedSessionStr) {
+      const cloudActiveSession = fetchedProfileSettings?.activeFocusSession || progressionState?.settings?.activeFocusSession;
+      const savedSessionStr = localStorage.getItem(activeSessionKey) || (!isAuthenticatedUid(uid) ? localStorage.getItem('quantum_active_session_default') : null);
+      let savedSessionObj: any = null;
+      if (cloudActiveSession && cloudActiveSession.startTime) {
+        savedSessionObj = cloudActiveSession;
+        try { localStorage.setItem(activeSessionKey, JSON.stringify(cloudActiveSession)); } catch {}
+      } else if (savedSessionStr) {
+        try { savedSessionObj = JSON.parse(savedSessionStr); } catch {}
+      }
+      if (savedSessionObj) {
         try {
-          const savedSession = JSON.parse(savedSessionStr);
+          const savedSession = savedSessionObj;
           const sessionStartDate = savedSession.date;
           const currentTasks = schedule.length > 0
             ? schedule
@@ -470,11 +482,16 @@ export function EngineCard() {
             (Date.now() - new Date(savedSession.startTime).getTime()) < 18 * 3600 * 1000;
 
           if (sessionStartDate === todayStr || stillActiveOvernight) {
+            const elapsed = Math.floor((Date.now() - new Date(savedSession.startTime).getTime()) / 1000);
+            isSessionActiveRef.current = true;
+            sessionStartTimeRef.current = savedSession.startTime;
+            sessionTaskIdRef.current = savedSession.taskId;
+            sessionTaskTitleRef.current = savedSession.taskTitle || '';
+            elapsedSecondsRef.current = elapsed > 0 ? elapsed : 0;
             setIsSessionActive(true);
             setSessionStartTime(savedSession.startTime);
             setSessionTaskId(savedSession.taskId);
             setSessionTaskTitle(savedSession.taskTitle || '');
-            const elapsed = Math.floor((Date.now() - new Date(savedSession.startTime).getTime()) / 1000);
             setElapsedSeconds(elapsed > 0 ? elapsed : 0);
           } else if (savedSession.startTime) {
             // Yesterday's session (e.g. Sleep Protocol triggered last night!) ended before morning -> auto-reconcile instead of erasing!
@@ -513,7 +530,7 @@ export function EngineCard() {
     if (/sleep|circadian|nap|rest protocol|pre-sleep/i.test(task.title || '') && durationSpent >= 30) {
       try {
         const loggedHours = Math.min(12, Math.max(0.5, Number((durationSpent / 60).toFixed(1))));
-        const bioDisplayUid = progressionState?.displayName || 'operator';
+        const bioDisplayUid = isAuthenticatedUid(activeUid) ? activeUid : (progressionState?.displayName || 'operator');
         const bioKey = `quantum_pulse_bio_${bioDisplayUid}_${todayStr}`;
         const existingBioRaw = localStorage.getItem(bioKey);
         const existingBio = existingBioRaw ? JSON.parse(existingBioRaw) : {};
@@ -525,7 +542,9 @@ export function EngineCard() {
           tomorrowPriority: existingBio.tomorrowPriority || ''
         };
         localStorage.setItem(bioKey, JSON.stringify(nextBio));
-        localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(nextBio));
+        if (!isAuthenticatedUid(activeUid)) {
+          localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(nextBio));
+        }
 
         const ledgerKey = `quantum_health_ledger_${bioDisplayUid}`;
         const existingLedger = JSON.parse(localStorage.getItem(ledgerKey) || '[]');
@@ -550,7 +569,9 @@ export function EngineCard() {
           confirmed: false,
         };
         localStorage.setItem(`quantum_pending_sleep_confirm_${bioDisplayUid}`, JSON.stringify(pendingSleepPayload));
-        localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(pendingSleepPayload));
+        if (!isAuthenticatedUid(activeUid)) {
+          localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(pendingSleepPayload));
+        }
 
         window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
         window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: nextLedger }));
@@ -582,8 +603,10 @@ export function EngineCard() {
     }
 
     localStorage.setItem(storageKey, JSON.stringify(updated));
-    localStorage.setItem(`quantum_exec_${logDateStr}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_exec_default_${logDateStr}`, JSON.stringify(updated));
+    if (!isAuthenticatedUid(activeUid)) {
+      localStorage.setItem(`quantum_exec_${logDateStr}`, JSON.stringify(updated));
+      localStorage.setItem(`quantum_exec_default_${logDateStr}`, JSON.stringify(updated));
+    }
 
     // Also sync to quantum_daily_completions_* used by useTimetable & CommandDeck
     try {
@@ -608,8 +631,10 @@ export function EngineCard() {
         compList.push(compObj);
       }
       localStorage.setItem(compKey, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_${logDateStr}`, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_default_${logDateStr}`, JSON.stringify(compList));
+      if (!isAuthenticatedUid(activeUid)) {
+        localStorage.setItem(`quantum_daily_completions_${logDateStr}`, JSON.stringify(compList));
+        localStorage.setItem(`quantum_daily_completions_default_${logDateStr}`, JSON.stringify(compList));
+      }
 
       // Also sync to timeline completions
       const timelineKey = `quantum_pulse_timeline_completions_${activeUid}`;
@@ -623,7 +648,9 @@ export function EngineCard() {
       timelineMap[stringId] = updatedDates;
       timelineMap[`tb-${stringId}`] = updatedDates;
       localStorage.setItem(timelineKey, JSON.stringify(timelineMap));
-      localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
+      if (!isAuthenticatedUid(activeUid)) {
+        localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(timelineMap));
+      }
     } catch (e) {}
 
     window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
@@ -734,11 +761,13 @@ export function EngineCard() {
     await appendExecutionLog(logEntry);
     await syncCompletionArtifacts(prevTask, activeUid, logDateStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
 
-    // Mirror completion across all UI storage keys (id, tb-id, displayName & default) so Home crosses off immediately
+    // Mirror completion strictly to authenticated user's local storage keys
     try {
       const stringId = String(prevTask.id);
       const normId = normalizeExecutionTaskId(stringId);
-      const extraOwners = Array.from(new Set([activeUid, progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
+      const extraOwners = isAuthenticatedUid(activeUid)
+        ? [activeUid]
+        : Array.from(new Set([activeUid, progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
       for (const owner of extraOwners) {
         const tlKey = `quantum_pulse_timeline_completions_${owner}`;
         const tlRaw = localStorage.getItem(tlKey);
@@ -763,7 +792,10 @@ export function EngineCard() {
 
     const activeSessionKey = `quantum_active_session_${activeUid}`;
     localStorage.removeItem(activeSessionKey);
-    localStorage.removeItem(`quantum_active_session_default`);
+    if (!isAuthenticatedUid(activeUid)) {
+      localStorage.removeItem(`quantum_active_session_default`);
+    }
+    void updateProfile({ settings: { activeFocusSession: null } });
 
     setIsSessionActive(false);
     setSessionStartTime(null);
@@ -825,7 +857,10 @@ export function EngineCard() {
     setElapsedSeconds(0);
     try {
       localStorage.removeItem(`quantum_active_session_${owner}`);
-      localStorage.removeItem('quantum_active_session_default');
+      if (!isAuthenticatedUid(owner)) {
+        localStorage.removeItem('quantum_active_session_default');
+      }
+      void updateProfile({ settings: { activeFocusSession: null } });
     } catch {}
 
     try {
@@ -847,6 +882,7 @@ export function EngineCard() {
     const timer = setInterval(() => {
       const now = new Date();
       setCurrentTime(now);
+      if (isProgressionLoadingRef.current || loading) return;
       const todayDow = now.getDay();
       const isWknd = todayDow === 0 || todayDow === 6;
       const skipBehindCheck = (isWknd && !followWeekendTimetable) || energyMode === 'survival';
@@ -854,7 +890,7 @@ export function EngineCard() {
       // 1. Auto-complete active task if its scheduled block has ended
       if (isSessionActiveRef.current && sessionTaskIdRef.current) {
         const sessionTask = schedule.find(t => 
-          String(t.id) === String(sessionTaskIdRef.current) ||
+          normalizeExecutionTaskId(t.id) === normalizeExecutionTaskId(sessionTaskIdRef.current) ||
           (t.title && sessionTaskTitleRef.current && t.title.trim().toLowerCase() === sessionTaskTitleRef.current.trim().toLowerCase())
         );
 
@@ -894,8 +930,12 @@ export function EngineCard() {
         } else {
           setActiveTask(prev => (prev && String(prev.id) === String(current.id) && prev.start === current.start && prev.end === current.end ? prev : current));
           
-          // 2. Auto-transition when next scheduled task starts and previous session is active on a different task
-          if (isSessionActiveRef.current && sessionTaskIdRef.current && String(current.id) !== String(sessionTaskIdRef.current)) {
+          // 2. Auto-transition only when a genuinely DIFFERENT scheduled task starts
+          if (
+            isSessionActiveRef.current &&
+            sessionTaskIdRef.current &&
+            normalizeExecutionTaskId(current.id) !== normalizeExecutionTaskId(sessionTaskIdRef.current)
+          ) {
             const isTitleDiff = !current.title || !sessionTaskTitleRef.current || current.title.trim().toLowerCase() !== sessionTaskTitleRef.current.trim().toLowerCase();
             if (isTitleDiff) {
               console.log("[EngineCard] New task started while focusing on a different task. Submitting automatically:", sessionTaskTitleRef.current);
@@ -958,18 +998,25 @@ export function EngineCard() {
         if (session?.user) uid = session.user.id;
       }
 
-      const candidateKeys = Array.from(new Set([
-        `quantum_active_session_${uid}`,
-        'quantum_active_session_default'
-      ]));
+      const candidateKeys = isAuthenticatedUid(uid)
+        ? [`quantum_active_session_${uid}`]
+        : Array.from(new Set([
+            `quantum_active_session_${uid}`,
+            'quantum_active_session_default'
+          ]));
       let activeSessionKey = candidateKeys[0];
       let savedSessionStr: string | null = null;
-      for (const k of candidateKeys) {
-        const val = localStorage.getItem(k);
-        if (val) {
-          activeSessionKey = k;
-          savedSessionStr = val;
-          break;
+      const cloudActiveSession = progressionState?.settings?.activeFocusSession;
+      if (cloudActiveSession && cloudActiveSession.startTime) {
+        savedSessionStr = JSON.stringify(cloudActiveSession);
+      } else {
+        for (const k of candidateKeys) {
+          const val = localStorage.getItem(k);
+          if (val) {
+            activeSessionKey = k;
+            savedSessionStr = val;
+            break;
+          }
         }
       }
       if (!savedSessionStr) return;
@@ -1040,7 +1087,9 @@ export function EngineCard() {
 
     const handleExternalTimetableUpdate = () => {
       const todayStr = getTodayString();
-      const owners = Array.from(new Set([userId || 'default', progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
+      const owners = isAuthenticatedUid(userId)
+        ? [userId]
+        : Array.from(new Set([userId || 'default', progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
       const merged: string[] = [];
       for (const owner of owners) {
         try {
@@ -1196,18 +1245,50 @@ export function EngineCard() {
     return () => clearInterval(interval);
   }, [activeTask, isCompleted, isSessionActive]);
 
+  // Sync cloud activeFocusSession across devices & deployments once profile finishes loading
+  useEffect(() => {
+    if (progressionLoading || isSessionActive || isAutoCompletingRef.current) return;
+    const cloudSession = progressionState?.settings?.activeFocusSession;
+    if (!cloudSession || !cloudSession.startTime) return;
+    const todayStr = getTodayString();
+    if (cloudSession.date !== todayStr) return;
+
+    const alreadyDone = executedTaskIds.some(id =>
+      normalizeExecutionTaskId(id) === normalizeExecutionTaskId(cloudSession.taskId)
+    );
+    if (alreadyDone) return;
+
+    const matchedTask = schedule.find(t =>
+      normalizeExecutionTaskId(t.id) === normalizeExecutionTaskId(cloudSession.taskId) ||
+      (t.title && cloudSession.taskTitle && t.title.trim().toLowerCase() === cloudSession.taskTitle.trim().toLowerCase())
+    );
+    const tStart = (matchedTask as any)?.start || (matchedTask as any)?.timeStart || cloudSession.start;
+    const tEnd = (matchedTask as any)?.end || (matchedTask as any)?.timeEnd || cloudSession.end;
+    if (tEnd && hasTaskEnded(new Date(), tStart, tEnd)) return;
+
+    const elapsed = Math.max(0, Math.floor((Date.now() - new Date(cloudSession.startTime).getTime()) / 1000));
+    isSessionActiveRef.current = true;
+    sessionStartTimeRef.current = cloudSession.startTime;
+    sessionTaskIdRef.current = cloudSession.taskId;
+    sessionTaskTitleRef.current = cloudSession.taskTitle || '';
+    elapsedSecondsRef.current = elapsed;
+    setIsSessionActive(true);
+    setSessionStartTime(cloudSession.startTime);
+    setSessionTaskId(cloudSession.taskId);
+    setSessionTaskTitle(cloudSession.taskTitle || '');
+    setElapsedSeconds(elapsed);
+    try {
+      const activeUid = progressionState?.userId || userId || 'default';
+      localStorage.setItem(`quantum_active_session_${activeUid}`, JSON.stringify(cloudSession));
+    } catch {}
+  }, [progressionLoading, progressionState?.settings?.activeFocusSession, progressionState?.userId, schedule, isSessionActive, executedTaskIds, userId]);
+
   const handleStartSession = () => {
     audio.playClick();
     if (!activeTask) return;
     const startIso = new Date().toISOString();
-    setSessionStartTime(startIso);
-    setSessionTaskId(activeTask.id);
-    setSessionTaskTitle(activeTask.title);
-    setIsSessionActive(true);
-    setElapsedSeconds(0);
-
-    const activeSessionKey = `quantum_active_session_${userId}`;
-    localStorage.setItem(activeSessionKey, JSON.stringify({
+    const activeUid = progressionState?.userId || userId || 'default';
+    const sessionPayload = {
       taskId: activeTask.id,
       taskTitle: activeTask.title,
       start: (activeTask as any).start || (activeTask as any).timeStart,
@@ -1216,7 +1297,22 @@ export function EngineCard() {
       task_target: (activeTask as any).task_target,
       startTime: startIso,
       date: getTodayString()
-    }));
+    };
+    isSessionActiveRef.current = true;
+    sessionStartTimeRef.current = startIso;
+    sessionTaskIdRef.current = activeTask.id;
+    sessionTaskTitleRef.current = activeTask.title;
+    elapsedSecondsRef.current = 0;
+
+    setSessionStartTime(startIso);
+    setSessionTaskId(activeTask.id);
+    setSessionTaskTitle(activeTask.title);
+    setIsSessionActive(true);
+    setElapsedSeconds(0);
+
+    const activeSessionKey = `quantum_active_session_${activeUid}`;
+    localStorage.setItem(activeSessionKey, JSON.stringify(sessionPayload));
+    void updateProfile({ settings: { activeFocusSession: sessionPayload } });
   };
 
   const handleComplete = async () => {
@@ -1248,7 +1344,10 @@ export function EngineCard() {
     // Clear active session immediately to block concurrent timer/focus auto-complete races
     const activeSessionKey = `quantum_active_session_${activeUid}`;
     localStorage.removeItem(activeSessionKey);
-    localStorage.removeItem('quantum_active_session_default');
+    if (!isAuthenticatedUid(activeUid)) {
+      localStorage.removeItem('quantum_active_session_default');
+    }
+    void updateProfile({ settings: { activeFocusSession: null } });
 
     try {
       // 1. Base assigned XP for task target
@@ -1324,11 +1423,13 @@ export function EngineCard() {
       await appendExecutionLog(logEntry);
       await syncCompletionArtifacts(activeTask, activeUid, todayStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
 
-      // Mirror completion across all UI storage keys (id, tb-id, displayName & default) so Home crosses off immediately
+      // Mirror completion strictly to authenticated user's local storage keys
       try {
         const stringId = String(activeTask.id);
         const normId = normalizeExecutionTaskId(stringId);
-        const extraOwners = Array.from(new Set([activeUid, progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
+        const extraOwners = isAuthenticatedUid(activeUid)
+          ? [activeUid]
+          : Array.from(new Set([activeUid, progressionState?.displayName || 'operator', 'default'].filter(Boolean)));
         for (const owner of extraOwners) {
           const tlKey = `quantum_pulse_timeline_completions_${owner}`;
           const tlRaw = localStorage.getItem(tlKey);
@@ -1683,7 +1784,9 @@ export function EngineCard() {
                   audio.playClick();
                   if (energyMode === 'survival') {
                     localStorage.setItem(`quantum_pulse_energy_${userId}`, 'normal');
-                    localStorage.setItem(`quantum_pulse_energy_default`, 'normal');
+                    if (!isAuthenticatedUid(userId)) {
+                      localStorage.setItem(`quantum_pulse_energy_default`, 'normal');
+                    }
                     window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: 'normal' }));
                     setEnergyMode('normal');
                   }
@@ -1702,7 +1805,9 @@ export function EngineCard() {
                 onClick={() => {
                   audio.playClick();
                   localStorage.setItem(`quantum_pulse_energy_${userId}`, 'survival');
-                  localStorage.setItem(`quantum_pulse_energy_default`, 'survival');
+                  if (!isAuthenticatedUid(userId)) {
+                    localStorage.setItem(`quantum_pulse_energy_default`, 'survival');
+                  }
                   window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: 'survival' }));
                   setEnergyMode('survival');
                   handleToggleWeekendFollow(false);

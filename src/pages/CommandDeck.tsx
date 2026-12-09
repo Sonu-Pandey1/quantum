@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Flame, Shield, Plus, Check, Trash2, Pencil,
   ChevronLeft, ChevronRight,
@@ -26,6 +26,7 @@ import {
   normalizeExecutionTaskId,
   normalizeExecutionTitle,
   readLocalActivityLogs,
+  isAuthenticatedUid,
 } from '../lib/utils';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { getDailyViewedReelIds } from '../lib/motivationalVideos';
@@ -140,12 +141,13 @@ function getSystemTimetableTasks(authId: string | null, displayName?: string, se
   if (Array.isArray(settingsTimetable) && settingsTimetable.length > 0) {
     return settingsTimetable;
   }
-  const keys = [
-    authId ? `quantum_timetable_${authId}` : null,
-    displayName ? `quantum_timetable_${displayName}` : null,
-    'quantum_timetable_default',
-    'quantum_timetable',
-  ].filter(Boolean) as string[];
+  const keys = isAuthenticatedUid(authId)
+    ? [`quantum_timetable_${authId}`]
+    : ([
+        displayName ? `quantum_timetable_${displayName}` : null,
+        'quantum_timetable_default',
+        'quantum_timetable',
+      ].filter(Boolean) as string[]);
 
   for (const k of keys) {
     const raw = localStorage.getItem(k);
@@ -172,15 +174,16 @@ function getSystemTodos(authId: string | null, displayName?: string, settingsTod
     return settingsTodos;
   }
 
-  // 2. Check prioritized specific localStorage keys
-  const keys = [
-    authId ? `quantum_todos_${authId}` : null,
-    displayName ? `quantum_todos_${displayName}` : null,
-    'quantum_todos_default',
-    'quantum_todos',
-    'quantum_pulse_quicktodos_default',
-    displayName ? `quantum_pulse_quicktodos_${displayName}` : null,
-  ].filter(Boolean) as string[];
+  // 2. Check prioritized user-scoped localStorage keys (no cross-account fallback)
+  const keys = isAuthenticatedUid(authId)
+    ? [`quantum_todos_${authId}`]
+    : ([
+        displayName ? `quantum_todos_${displayName}` : null,
+        'quantum_todos_default',
+        'quantum_todos',
+        'quantum_pulse_quicktodos_default',
+        displayName ? `quantum_pulse_quicktodos_${displayName}` : null,
+      ].filter(Boolean) as string[]);
 
   for (const k of keys) {
     const raw = localStorage.getItem(k);
@@ -191,22 +194,6 @@ function getSystemTodos(authId: string | null, displayName?: string, settingsTod
       } catch {}
     }
   }
-
-  // 3. Scan all localStorage keys for any saved protocol todos
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && (k.startsWith('quantum_todos_') || k.startsWith('quantum_pulse_quicktodos_'))) {
-        const raw = localStorage.getItem(k);
-        if (raw && raw !== 'undefined' && raw !== 'null') {
-          try {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-          } catch {}
-        }
-      }
-    }
-  } catch {}
 
   return [];
 }
@@ -243,11 +230,13 @@ function getDoneIdsForDate(
     });
   }
 
-  const timelineCompletionKeys = [
-    authId ? `quantum_pulse_timeline_completions_${authId}` : null,
-    displayName ? `quantum_pulse_timeline_completions_${displayName}` : null,
-    `quantum_pulse_timeline_completions_default`,
-  ].filter(Boolean) as string[];
+  const timelineCompletionKeys = isAuthenticatedUid(authId)
+    ? [`quantum_pulse_timeline_completions_${authId}`]
+    : ([
+        authId ? `quantum_pulse_timeline_completions_${authId}` : null,
+        displayName ? `quantum_pulse_timeline_completions_${displayName}` : null,
+        `quantum_pulse_timeline_completions_default`,
+      ].filter(Boolean) as string[]);
 
   timelineCompletionKeys.forEach(k => {
     const raw = localStorage.getItem(k);
@@ -265,12 +254,14 @@ function getDoneIdsForDate(
     }
   });
 
-  const dailyCompKeys = [
-    authId ? `quantum_daily_completions_${authId}_${dateStr}` : null,
-    displayName ? `quantum_daily_completions_${displayName}_${dateStr}` : null,
-    `quantum_daily_completions_default_${dateStr}`,
-    `quantum_daily_completions_${dateStr}`,
-  ].filter(Boolean) as string[];
+  const dailyCompKeys = isAuthenticatedUid(authId)
+    ? [`quantum_daily_completions_${authId}_${dateStr}`]
+    : ([
+        authId ? `quantum_daily_completions_${authId}_${dateStr}` : null,
+        displayName ? `quantum_daily_completions_${displayName}_${dateStr}` : null,
+        `quantum_daily_completions_default_${dateStr}`,
+        `quantum_daily_completions_${dateStr}`,
+      ].filter(Boolean) as string[]);
 
   dailyCompKeys.forEach(k => {
     const raw = localStorage.getItem(k);
@@ -291,12 +282,14 @@ function getDoneIdsForDate(
     }
   });
 
-  const execKeys = [
-    authId ? `quantum_exec_${authId}_${dateStr}` : null,
-    displayName ? `quantum_exec_${displayName}_${dateStr}` : null,
-    `quantum_exec_default_${dateStr}`,
-    `quantum_exec_${dateStr}`,
-  ].filter(Boolean) as string[];
+  const execKeys = isAuthenticatedUid(authId)
+    ? [`quantum_exec_${authId}_${dateStr}`]
+    : ([
+        authId ? `quantum_exec_${authId}_${dateStr}` : null,
+        displayName ? `quantum_exec_${displayName}_${dateStr}` : null,
+        `quantum_exec_default_${dateStr}`,
+        `quantum_exec_${dateStr}`,
+      ].filter(Boolean) as string[]);
 
   execKeys.forEach(k => {
     const raw = localStorage.getItem(k);
@@ -333,11 +326,13 @@ function loadTodayTimeline(
   const todayStr = getLocalDateString();
 
   let completionsMap: Record<string, string[]> = {};
-  const completionKeys = [
-    authId ? `quantum_pulse_timeline_completions_${authId}` : null,
-    displayName ? `quantum_pulse_timeline_completions_${displayName}` : null,
-    `quantum_pulse_timeline_completions_default`,
-  ].filter(Boolean) as string[];
+  const completionKeys = isAuthenticatedUid(authId)
+    ? [`quantum_pulse_timeline_completions_${authId}`]
+    : ([
+        authId ? `quantum_pulse_timeline_completions_${authId}` : null,
+        displayName ? `quantum_pulse_timeline_completions_${displayName}` : null,
+        `quantum_pulse_timeline_completions_default`,
+      ].filter(Boolean) as string[]);
 
   for (const k of completionKeys) {
     const raw = localStorage.getItem(k);
@@ -599,8 +594,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const dailyThoughtsList = useMemo(() => loadSavedThoughts(state.settings?.customThoughts), [state.settings?.customThoughts]);
   const rawTodayThought = useMemo(() => getTodayThought(dailyThoughtsList), [dailyThoughtsList]);
   const todayThought = rawTodayThought || DEFAULT_DAILY_THOUGHTS[0];
-  const uid = state.displayName || 'operator';
-  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(() => state.userId || null);
+  const uid = state.userId || authUserId || state.displayName || 'operator';
+  const hydratedRemoteHabitsForRef = useRef<string | null>(null);
   const [dbActivityMap, setDbActivityMap] = useState<Record<string, { count: number; xp: number }>>({});
   const [shieldModalOpen, setShieldModalOpen] = useState(false);
   const [targetsModalOpen, setTargetsModalOpen] = useState(false);
@@ -906,7 +902,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   });
   const [followWeekendTimetable, setFollowWeekendTimetable] = useState<boolean>(() => {
     if (state.settings?.followWeekendTimetable !== undefined) return state.settings.followWeekendTimetable;
-    const saved = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
+    const saved = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? (!isAuthenticatedUid(uid) ? localStorage.getItem('quantum_weekend_follow_default') : null);
     return saved !== null ? saved === 'true' : true;
   });
   const [showAllInSurvival, setShowAllInSurvival] = useState(false);
@@ -922,7 +918,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   useEffect(() => {
     localStorage.setItem(`quantum_pulse_energy_${uid}`, energyMode);
-    localStorage.setItem(`quantum_pulse_energy_default`, energyMode);
+    if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem(`quantum_pulse_energy_default`, energyMode);
+    }
     window.dispatchEvent(new CustomEvent('quantum_energy_mode_changed', { detail: energyMode }));
   }, [energyMode, uid]);
 
@@ -933,7 +931,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       if (mode === 'normal' || mode === 'survival' || mode === 'peak') {
         setEnergyMode(prev => prev !== mode ? mode : prev);
       }
-      const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
+      const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? (!isAuthenticatedUid(uid) ? localStorage.getItem('quantum_weekend_follow_default') : null);
       if (wkndRaw !== null) setFollowWeekendTimetable(wkndRaw === 'true');
     };
     window.addEventListener('quantum_energy_mode_changed', handleExternalEnergySync);
@@ -993,18 +991,153 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     return DEFAULT_HABITS;
   });
 
-  // Save habits locally & sync to Supabase
+  // Hydrate habits, habitLogs, xpLocks & daily bonus lock from Supabase for seamless cross-device sync
+  useEffect(() => {
+    const dbUid = authUserId || state.userId;
+    if (!isAuthenticatedUid(dbUid)) return;
+    const client = supabase;
+    if (!client) return;
+    let cancelled = false;
+    const sixtyDaysAgo = toDateStr(addDays(new Date(), -60));
+
+    const hydrateHabitsFromCloud = async () => {
+      try {
+        const [{ data: dbHabits }, { data: dbHabitLogs }, { data: dbBonusToday }] = await Promise.all([
+          client.from('habits').select('*').eq('user_id', dbUid).order('order_index'),
+          client.from('habit_logs').select('habit_id, completed_date, count_value, completed, xp_awarded').eq('user_id', dbUid).gte('completed_date', sixtyDaysAgo),
+          client.from('daily_bonus_log').select('id').eq('user_id', dbUid).eq('date', todayStr).maybeSingle(),
+        ]);
+        if (cancelled) return;
+
+        // 1. Habits priority: state.settings.habits -> Supabase habits table -> local
+        const settingsHabits = Array.isArray(state.settings?.habits) && state.settings.habits.length > 0 ? state.settings.habits : null;
+        if (settingsHabits) {
+          const normalized = settingsHabits.map((h: any, idx: number) => {
+            const def = DEFAULT_HABITS.find(d => d.id === h.id || d.name === (h.name || h.title));
+            return {
+              id: h.id || `h-${idx}`,
+              name: h.name || h.title || 'Core Habit',
+              survivalName: h.survivalName || def?.survivalName || `2-Min Micro: ${h.name || h.title || 'Core Habit'}`,
+              pillar: (h.pillar || 'Study') as Pillar,
+              color: h.color || '#3b82f6',
+              habitType: (h.habitType || 'check') as HabitType,
+              dailyGoal: Number(h.dailyGoal) || 1,
+              unit: h.unit || 'session',
+              targetDaysPerWeek: Number(h.targetDaysPerWeek) || 6,
+              xpReward: Number(h.xpReward) || 35,
+              anchorBlockId: h.anchorBlockId || def?.anchorBlockId,
+              anchorBlockTitle: h.anchorBlockTitle || def?.anchorBlockTitle,
+            };
+          });
+          const s = JSON.stringify(normalized);
+          setHabits(prev => (JSON.stringify(prev) === s ? prev : normalized));
+        } else if (Array.isArray(dbHabits) && dbHabits.length > 0) {
+          const seenHabitNames = new Set<string>();
+          const uniqueDbHabits = dbHabits.filter((h: any) => {
+            const key = String(h?.name || '').trim().toLowerCase();
+            if (!key || seenHabitNames.has(key)) return false;
+            seenHabitNames.add(key);
+            return true;
+          });
+          const mapped = uniqueDbHabits.map((h: any) => ({
+            id: String(h.id),
+            name: h.name,
+            survivalName: h.survival_name || `2-Min Micro: ${h.name}`,
+            pillar: (h.pillar || 'Study') as Pillar,
+            color: h.color || '#3b82f6',
+            habitType: (h.habit_type || 'check') as HabitType,
+            dailyGoal: Number(h.daily_goal) || 1,
+            unit: h.unit || 'session',
+            targetDaysPerWeek: Number(h.target_days_per_week) || 6,
+            xpReward: Number(h.xp_reward) || 35,
+          }));
+          const s = JSON.stringify(mapped);
+          setHabits(prev => (JSON.stringify(prev) === s ? prev : mapped));
+        }
+
+        // 2. Merge Habit Logs & XP Locks across cloud + settings + scoped local
+        const mergedLogs: Record<string, number> = {};
+        const mergedLocks: Record<string, boolean> = {};
+        if (state.settings?.habitLogs && typeof state.settings.habitLogs === 'object') {
+          Object.entries(state.settings.habitLogs).forEach(([k, v]) => {
+            mergedLogs[k] = Math.max(mergedLogs[k] || 0, Number(v) || 0);
+          });
+        }
+        if (state.settings?.xpLocks && typeof state.settings.xpLocks === 'object') {
+          Object.entries(state.settings.xpLocks).forEach(([k, v]) => {
+            if (v) mergedLocks[k] = true;
+          });
+        }
+        if (Array.isArray(dbHabitLogs)) {
+          dbHabitLogs.forEach((row: any) => {
+            const lk = `${row.habit_id}_${row.completed_date}`;
+            const val = Number(row.count_value) || (row.completed ? 1 : 0);
+            if (val > 0) mergedLogs[lk] = Math.max(mergedLogs[lk] || 0, val);
+            if (Number(row.xp_awarded) > 0) mergedLocks[lk] = true;
+          });
+        }
+
+        if (Object.keys(mergedLogs).length > 0) {
+          setHabitLogs(prev => {
+            const combined = { ...prev };
+            Object.entries(mergedLogs).forEach(([k, v]) => {
+              combined[k] = Math.max(combined[k] || 0, v);
+            });
+            return JSON.stringify(prev) === JSON.stringify(combined) ? prev : combined;
+          });
+        }
+        if (Object.keys(mergedLocks).length > 0) {
+          setXpLocks(prev => {
+            const combined = { ...prev, ...mergedLocks };
+            return JSON.stringify(prev) === JSON.stringify(combined) ? prev : combined;
+          });
+        }
+
+        // 3. Daily bonus claim lock from DB
+        if (dbBonusToday) {
+          localStorage.setItem(`quantum_pulse_bonus_${dbUid}_${todayStr}`, 'true');
+          localStorage.setItem(`quantum_daily_bonus_${dbUid}_${todayStr}`, 'true');
+          setBonusClaimed(true);
+        }
+
+        hydratedRemoteHabitsForRef.current = dbUid;
+      } catch (err) {
+        console.warn('[CommandDeck] remote habit sync warning:', err);
+        hydratedRemoteHabitsForRef.current = dbUid;
+      }
+    };
+
+    hydrateHabitsFromCloud();
+    return () => { cancelled = true; };
+  }, [authUserId, state.userId, state.settings?.habits, state.settings?.habitLogs, state.settings?.xpLocks, todayStr]);
+
+  // Save habits locally & sync to Supabase (only after cloud hydration for authenticated accounts)
   useEffect(() => {
     localStorage.setItem(`quantum_pulse_habits_${uid}`, JSON.stringify(habits));
     const syncHabitsToDb = async () => {
       if (!supabase) return;
+      if (isAuthenticatedUid(uid) && hydratedRemoteHabitsForRef.current !== uid) return;
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.user) return;
         const userId = session.user.id;
+        const { data: existingRows } = await supabase
+          .from('habits')
+          .select('id, name')
+          .eq('user_id', userId);
+        const existingById = new Map<string, string>();
+        const existingByName = new Map<string, string>();
+        (existingRows || []).forEach((row: any) => {
+          if (row?.id) existingById.set(String(row.id), String(row.id));
+          const nk = String(row?.name || '').trim().toLowerCase();
+          if (row?.id && nk && !existingByName.has(nk)) existingByName.set(nk, String(row.id));
+        });
         for (const [idx, h] of habits.entries()) {
-          await supabase.from('habits').upsert({
-            id: h.id.includes('-') && h.id.length > 20 ? h.id : undefined,
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(h.id);
+          const matchedId = (isUuid && existingById.has(h.id) ? h.id : null)
+            || existingByName.get(String(h.name || '').trim().toLowerCase())
+            || (isUuid ? h.id : null);
+          const payload = {
             user_id: userId,
             name: h.name,
             survival_name: h.survivalName,
@@ -1016,7 +1149,15 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             target_days_per_week: h.targetDaysPerWeek,
             xp_reward: h.xpReward,
             order_index: idx,
-          }, { onConflict: 'id' });
+          };
+          if (matchedId) {
+            await supabase.from('habits').update(payload).eq('id', matchedId).eq('user_id', userId);
+          } else {
+            const { data: inserted } = await supabase.from('habits').insert(payload).select('id').single();
+            if (inserted?.id) {
+              existingByName.set(String(h.name || '').trim().toLowerCase(), String(inserted.id));
+            }
+          }
         }
       } catch (err) {
         console.warn('Supabase habit sync warning:', err);
@@ -1116,7 +1257,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [bio, setBio] = useState<BioMetrics>(() => {
     const saved =
       localStorage.getItem(`quantum_pulse_bio_${uid}_${todayStr}`) ||
-      localStorage.getItem(`quantum_pulse_bio_default_${todayStr}`);
+      (!isAuthenticatedUid(uid) ? localStorage.getItem(`quantum_pulse_bio_default_${todayStr}`) : null);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -1137,7 +1278,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     try {
       const raw =
         localStorage.getItem(`quantum_pending_sleep_confirm_${ownerUid}`) ||
-        localStorage.getItem('quantum_pending_sleep_confirm_default');
+        (!isAuthenticatedUid(ownerUid) ? localStorage.getItem('quantum_pending_sleep_confirm_default') : null);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && !parsed.confirmed && parsed.date === todayStr) return parsed;
@@ -1152,7 +1293,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const saved =
       state.settings?.weightGoal ||
       localStorage.getItem(`quantum_weight_goal_${uid}`) ||
-      localStorage.getItem(`quantum_weight_goal_default`);
+      (!isAuthenticatedUid(uid) ? localStorage.getItem(`quantum_weight_goal_default`) : null);
     return saved && Number(saved) > 0 ? Number(saved) : 0;
   });
   const [editingWeight, setEditingWeight] = useState(false);
@@ -1246,7 +1387,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   useEffect(() => {
     localStorage.setItem(`quantum_pulse_bio_${uid}_${todayStr}`, JSON.stringify(bio));
-    localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(bio));
+    if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem(`quantum_pulse_bio_default_${todayStr}`, JSON.stringify(bio));
+    }
     const syncBio = async () => {
       const client = supabase;
       if (!client) return;
@@ -1461,14 +1604,20 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     try {
       const confirmedPayload = { ...pendingSleepConfirm, confirmed: true, detectedHours: cleanHours, quality: sleepConfirmQuality };
       localStorage.setItem(`quantum_pending_sleep_confirm_${uid}`, JSON.stringify(confirmedPayload));
-      localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(confirmedPayload));
+      if (!isAuthenticatedUid(uid)) {
+        localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(confirmedPayload));
+      }
     } catch {}
 
     const lockKey = `bio_sleep_qual_${todayStr}`;
     let xpAwarded = 0;
-    if (!xpLocks[lockKey]) {
-      setXpLocks(prev => ({ ...prev, [lockKey]: true }));
+    if (!xpLocks[lockKey] && !state.settings?.xpLocks?.[lockKey]) {
+      const nextLocks = { ...xpLocks, [lockKey]: true };
+      setXpLocks(nextLocks);
       xpAwarded = await addXp('Health', `Morning Wake & Sleep Quality (${sleepConfirmQuality}/5)`, 10);
+      if (isAuthenticatedUid(uid)) {
+        void updateProfile({ settings: { xpLocks: nextLocks } });
+      }
     }
 
     appendHealthLedgerEntry(
@@ -1546,7 +1695,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     setWeightGoal(clean);
     setEditingGoal(false);
     localStorage.setItem(`quantum_weight_goal_${uid}`, String(clean));
-    localStorage.setItem('quantum_weight_goal_default', String(clean));
+    if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem('quantum_weight_goal_default', String(clean));
+    }
     await updateProfile({ settings: { weightGoal: String(clean) } });
     audio.playSuccess();
     toast.success(`Target Weight Goal set to ${clean} kg`);
@@ -1602,9 +1753,10 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       completionsMap[rId] = b.completedDates;
     });
     localStorage.setItem(`quantum_pulse_timeline_completions_${uid}`, JSON.stringify(completionsMap));
-    localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(completionsMap));
     if (authUserId) {
       localStorage.setItem(`quantum_pulse_timeline_completions_${authUserId}`, JSON.stringify(completionsMap));
+    } else if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem(`quantum_pulse_timeline_completions_default`, JSON.stringify(completionsMap));
     }
 
     // Cross-sync with quantum_daily_completions_* and quantum_exec_*
@@ -1630,10 +1782,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         compList = compList.filter(c => String(c.task_id) !== rawId);
       }
       localStorage.setItem(compKey, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
-      localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
       if (authUserId) {
         localStorage.setItem(`quantum_daily_completions_${authUserId}_${todayStr}`, JSON.stringify(compList));
+      } else if (!isAuthenticatedUid(uid)) {
+        localStorage.setItem(`quantum_daily_completions_${todayStr}`, JSON.stringify(compList));
+        localStorage.setItem(`quantum_daily_completions_default_${todayStr}`, JSON.stringify(compList));
       }
 
       // Exec key
@@ -1649,10 +1802,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         execList = execList.filter(id => String(id) !== rawId);
       }
       localStorage.setItem(execKey, JSON.stringify(execList));
-      localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(execList));
-      localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(execList));
       if (authUserId) {
         localStorage.setItem(`quantum_exec_${authUserId}_${todayStr}`, JSON.stringify(execList));
+      } else if (!isAuthenticatedUid(uid)) {
+        localStorage.setItem(`quantum_exec_${todayStr}`, JSON.stringify(execList));
+        localStorage.setItem(`quantum_exec_default_${todayStr}`, JSON.stringify(execList));
       }
     } catch (e) {}
 
@@ -1670,13 +1824,16 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         block.start,
         block.end,
         schedMins,
-        [authUserId || '', uid, 'default']
+        isAuthenticatedUid(uid) ? [uid] : [authUserId || '', uid, 'default']
       );
 
       if (activeSessionKeyToClear) {
         try {
           localStorage.removeItem(activeSessionKeyToClear);
-          localStorage.removeItem('quantum_active_session_default');
+          if (!isAuthenticatedUid(uid)) {
+            localStorage.removeItem('quantum_active_session_default');
+          }
+          void updateProfile({ settings: { activeFocusSession: null } });
         } catch {}
       }
 
@@ -1757,7 +1914,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           confirmed: false,
         };
         localStorage.setItem(`quantum_pending_sleep_confirm_${uid}`, JSON.stringify(pendingPayload));
-        localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(pendingPayload));
+        if (!isAuthenticatedUid(uid)) {
+          localStorage.setItem('quantum_pending_sleep_confirm_default', JSON.stringify(pendingPayload));
+        }
         window.dispatchEvent(new CustomEvent('quantum_sleep_confirm_needed', { detail: pendingPayload }));
       }
 
@@ -1847,10 +2006,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
     setAllTodos(updatedTodos);
     localStorage.setItem(`quantum_todos_${uid}`, JSON.stringify(updatedTodos));
-    localStorage.setItem(`quantum_todos_default`, JSON.stringify(updatedTodos));
-    localStorage.setItem(`quantum_todos`, JSON.stringify(updatedTodos));
     if (authUserId) {
       localStorage.setItem(`quantum_todos_${authUserId}`, JSON.stringify(updatedTodos));
+    } else if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem(`quantum_todos_default`, JSON.stringify(updatedTodos));
+      localStorage.setItem(`quantum_todos`, JSON.stringify(updatedTodos));
     }
     window.dispatchEvent(new CustomEvent('quantum_todos_updated', { detail: updatedTodos }));
 
@@ -1875,10 +2035,11 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const updated = allTodos.filter(t => t.id !== todoId);
     setAllTodos(updated);
     localStorage.setItem(`quantum_todos_${uid}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_todos_default`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_todos`, JSON.stringify(updated));
     if (authUserId) {
       localStorage.setItem(`quantum_todos_${authUserId}`, JSON.stringify(updated));
+    } else if (!isAuthenticatedUid(uid)) {
+      localStorage.setItem(`quantum_todos_default`, JSON.stringify(updated));
+      localStorage.setItem(`quantum_todos`, JSON.stringify(updated));
     }
     window.dispatchEvent(new CustomEvent('quantum_todos_updated', { detail: updated }));
     toast.success('Task removed from deck');
@@ -1912,19 +2073,27 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     const handleSync = () => {
       syncSafeTimeline();
       syncSafeTodos();
-      const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? localStorage.getItem('quantum_weekend_follow_default');
+      const wkndRaw = localStorage.getItem(`quantum_weekend_follow_${uid}`) ?? (!isAuthenticatedUid(uid) ? localStorage.getItem('quantum_weekend_follow_default') : null);
       if (wkndRaw !== null) {
         const nextWknd = wkndRaw === 'true';
         setFollowWeekendTimetable(prev => (prev === nextWknd ? prev : nextWknd));
       }
-      const isClaimed = [
-        `quantum_pulse_bonus_${uid}_${todayStr}`,
-        authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
-        `quantum_pulse_bonus_default_${todayStr}`,
-        `quantum_daily_bonus_${uid}_${todayStr}`,
-        authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
-        `quantum_daily_bonus_default_${todayStr}`,
-      ].filter(Boolean).some(k => localStorage.getItem(k as string) === 'true');
+      const bonusCheckKeys = isAuthenticatedUid(uid)
+        ? [
+            `quantum_pulse_bonus_${uid}_${todayStr}`,
+            authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
+            `quantum_daily_bonus_${uid}_${todayStr}`,
+            authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
+          ].filter(Boolean) as string[]
+        : [
+            `quantum_pulse_bonus_${uid}_${todayStr}`,
+            authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
+            `quantum_pulse_bonus_default_${todayStr}`,
+            `quantum_daily_bonus_${uid}_${todayStr}`,
+            authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
+            `quantum_daily_bonus_default_${todayStr}`,
+          ].filter(Boolean) as string[];
+      const isClaimed = bonusCheckKeys.some(k => localStorage.getItem(k) === 'true');
       setBonusClaimed(prev => (prev === isClaimed ? prev : isClaimed));
     };
 
@@ -1975,14 +2144,19 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       nextCount = currentCount >= requiredGoal ? 0 : requiredGoal;
     }
 
-    setHabitLogs(prev => ({ ...prev, [key]: nextCount }));
+    const nextLogsMap = { ...habitLogs, [key]: nextCount };
+    setHabitLogs(nextLogsMap);
     window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
 
-    // If goal reached today and not yet awarded
+    let nextLocksMap = xpLocks;
+    const alreadyLockedRemoteOrLocal = Boolean(xpLocks[key] || state.settings?.xpLocks?.[key]);
+
+    // If goal reached today and not yet awarded (check both local & synced cloud xpLocks!)
     if (nextCount >= requiredGoal) {
       audio.playSuccess();
-      if (!xpLocks[key]) {
-        setXpLocks(prev => ({ ...prev, [key]: true }));
+      if (!alreadyLockedRemoteOrLocal) {
+        nextLocksMap = { ...xpLocks, [key]: true };
+        setXpLocks(nextLocksMap);
         const awarded = h.xpReward;
         const earned = await addXp(h.pillar, `Habit: ${h.name}`, awarded);
         toast.success(`🔥 Protocol Checked! +${earned} ${h.pillar} XP`);
@@ -2023,6 +2197,25 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       }
     } else {
       audio.playClick();
+    }
+
+    if (isAuthenticatedUid(uid)) {
+      const cutoffDate = toDateStr(addDays(new Date(), -60));
+      const pruneMap = <T,>(obj: Record<string, T>) => {
+        const out: Record<string, T> = {};
+        Object.entries(obj).forEach(([ek, ev]) => {
+          const maybeDate = ek.slice(-10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(maybeDate) || maybeDate >= cutoffDate) out[ek] = ev;
+        });
+        return out;
+      };
+      void updateProfile({
+        settings: {
+          habits,
+          habitLogs: pruneMap(nextLogsMap),
+          xpLocks: pruneMap(nextLocksMap),
+        },
+      });
     }
 
     // Sync habit log to Supabase
@@ -2252,22 +2445,36 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   ]);
 
   // Daily Bonus Tier (based on real combined focus %)
-  const bonusClaimKeys = useMemo(() => [
-    `quantum_pulse_bonus_${uid}_${todayStr}`,
-    authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
-    `quantum_pulse_bonus_default_${todayStr}`,
-    `quantum_daily_bonus_${uid}_${todayStr}`,
-    authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
-    `quantum_daily_bonus_default_${todayStr}`,
-  ].filter(Boolean) as string[], [uid, authUserId, todayStr]);
+  const bonusClaimKeys = useMemo(() => (
+    isAuthenticatedUid(uid)
+      ? [
+          `quantum_pulse_bonus_${uid}_${todayStr}`,
+          authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
+          `quantum_daily_bonus_${uid}_${todayStr}`,
+          authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
+        ]
+      : [
+          `quantum_pulse_bonus_${uid}_${todayStr}`,
+          authUserId ? `quantum_pulse_bonus_${authUserId}_${todayStr}` : null,
+          `quantum_pulse_bonus_default_${todayStr}`,
+          `quantum_daily_bonus_${uid}_${todayStr}`,
+          authUserId ? `quantum_daily_bonus_${authUserId}_${todayStr}` : null,
+          `quantum_daily_bonus_default_${todayStr}`,
+        ]
+  ).filter(Boolean) as string[], [uid, authUserId, todayStr]);
 
   const [bonusClaimed, setBonusClaimed] = useState<boolean>(() => {
-    const defaultKeys = [
-      `quantum_pulse_bonus_${uid}_${todayStr}`,
-      `quantum_pulse_bonus_default_${todayStr}`,
-      `quantum_daily_bonus_${uid}_${todayStr}`,
-      `quantum_daily_bonus_default_${todayStr}`,
-    ];
+    const defaultKeys = isAuthenticatedUid(uid)
+      ? [
+          `quantum_pulse_bonus_${uid}_${todayStr}`,
+          `quantum_daily_bonus_${uid}_${todayStr}`,
+        ]
+      : [
+          `quantum_pulse_bonus_${uid}_${todayStr}`,
+          `quantum_pulse_bonus_default_${todayStr}`,
+          `quantum_daily_bonus_${uid}_${todayStr}`,
+          `quantum_daily_bonus_default_${todayStr}`,
+        ];
     return defaultKeys.some(k => localStorage.getItem(k) === 'true');
   });
 

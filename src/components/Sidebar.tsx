@@ -6,6 +6,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
+import { clearSharedDefaultStorageKeys } from '../lib/utils';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -201,6 +202,8 @@ function ProfileDropdown({
               audio.playClick();
               onClose();
               if (supabase) {
+                clearSharedDefaultStorageKeys();
+                localStorage.removeItem('quantum_last_auth_uid');
                 await supabase.auth.signOut();
                 window.location.reload();
               }

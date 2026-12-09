@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { clearSharedDefaultStorageKeys } from './lib/utils';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -432,6 +433,13 @@ export function AppLegacy() {
     }
 
     client.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) {
+        const prevUid = localStorage.getItem('quantum_last_auth_uid');
+        if (prevUid && prevUid !== session.user.id) {
+          clearSharedDefaultStorageKeys();
+        }
+        localStorage.setItem('quantum_last_auth_uid', session.user.id);
+      }
       setSession(session);
       if (session && !loginRecordedRef.current) {
         recordLoginToday(session.user.id);
@@ -443,15 +451,23 @@ export function AppLegacy() {
     });
 
     const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      if (session) {
+      if (session?.user) {
+        const prevUid = localStorage.getItem('quantum_last_auth_uid');
+        if (prevUid && prevUid !== session.user.id) {
+          clearSharedDefaultStorageKeys();
+        }
+        localStorage.setItem('quantum_last_auth_uid', session.user.id);
+        setOfflineGuest(false);
         if (!loginRecordedRef.current) {
           recordLoginToday(session.user.id);
           loginRecordedRef.current = true;
         }
       } else {
+        clearSharedDefaultStorageKeys();
+        localStorage.removeItem('quantum_last_auth_uid');
         loginRecordedRef.current = false;
       }
+      setSession(session);
     });
 
     return () => subscription.unsubscribe();

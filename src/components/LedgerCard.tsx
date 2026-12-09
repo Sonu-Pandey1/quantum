@@ -4,7 +4,7 @@ import { TrendingUp, Plus, Wallet, Pencil, Check } from 'lucide-react';
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
 import { useProgression } from '../hooks/useProgression';
-import { getLocalDateString } from '../lib/utils';
+import { getLocalDateString, isAuthenticatedUid } from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
 
 interface Investment {
@@ -17,13 +17,13 @@ interface Investment {
 
 export function LedgerCard({ onClick }: { onClick?: () => void }) {
   const { state, addXp } = useProgression();
-  const displayName = state.displayName || 'operator';
+  const displayName = state.userId || state.displayName || 'operator';
   const [investments, setInvestments] = useState<Investment[]>([]);
   const [newTitle, setNewTitle] = useState('');
   const [newAmount, setNewAmount] = useState('');
   const [userId, setUserId] = useState<string>('default');
   const [targetIncome, setTargetIncome] = useState<number>(() => {
-    return Number(localStorage.getItem(`quantum_ledger_target_${displayName}`) || localStorage.getItem('quantum_ledger_target_default') || 0);
+    return Number(localStorage.getItem(`quantum_ledger_target_${displayName}`) || (!isAuthenticatedUid(displayName) ? localStorage.getItem('quantum_ledger_target_default') : null) || 0);
   });
   const [editingTarget, setEditingTarget] = useState(false);
   const [targetDraft, setTargetDraft] = useState('');
@@ -112,7 +112,9 @@ export function LedgerCard({ onClick }: { onClick?: () => void }) {
     setEditingTarget(false);
     localStorage.setItem(`quantum_ledger_target_${userId}`, String(val));
     localStorage.setItem(`quantum_ledger_target_${displayName}`, String(val));
-    localStorage.setItem('quantum_ledger_target_default', String(val));
+    if (!isAuthenticatedUid(userId) && !isAuthenticatedUid(displayName)) {
+      localStorage.setItem('quantum_ledger_target_default', String(val));
+    }
     audio.playSuccess();
   };
 

@@ -13,6 +13,8 @@ import {
   appendLocalActivityLog,
   readLocalActivityLogs,
   getLocalDateString,
+  clearSharedDefaultStorageKeys,
+  isAuthenticatedUid,
 } from '../lib/utils';
 import {
   MIN_LEVEL,
@@ -23,7 +25,9 @@ import {
   calculateLevel,
   getRankForLevel,
   getLevelProgress,
-  computeConsecutiveActiveStreak,
+  computeStrictQualifiedStreak,
+  calendarDayDiff,
+  shiftDateString,
   resolveStreakQualification,
   BADGES,
   checkBadgeTriggers,
@@ -57,6 +61,7 @@ export interface Buff {
 export type Archetype = 'Technical Elite' | 'Wealth Architect' | 'Vitality Vanguard' | 'None';
 
 interface ProgressionState {
+  userId: string | null;
   xp: Record<Pillar, number>;
   totalXp: number;
   level: Record<Pillar, number>;
@@ -160,6 +165,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
   const [goals, setGoals] = useState<string[]>([]);
   const [onboardingCompleted, setOnboardingCompleted] = useState(false);
   const [displayName, setDisplayName] = useState('');
+  const [userIdState, setUserIdState] = useState<string | null>(null);
   const [buffs, setBuffs] = useState<Buff[]>([]);
   const [theme, setThemeState] = useState('quantum');
   const [showLevelUp, setShowLevelUp] = useState(false);
@@ -287,6 +293,14 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       }
 
       userIdRef.current = user.id;
+      setUserIdState(user.id);
+      try {
+        const lastAuthUid = localStorage.getItem('quantum_last_auth_uid');
+        if (lastAuthUid && lastAuthUid !== user.id) {
+          clearSharedDefaultStorageKeys();
+        }
+        localStorage.setItem('quantum_last_auth_uid', user.id);
+      } catch {}
 
       const profile = await fetchProfile(user.id);
 
@@ -310,7 +324,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         // Merge & deduplicate any existing 3x duplicates or un-synced local execution logs
         let localSettings: any = {};
         try {
-          const lRaw = localStorage.getItem(`quantum_profile_settings_${user.id}`) || localStorage.getItem('quantum_profile_settings_default');
+          const lRaw = localStorage.getItem(`quantum_profile_settings_${user.id}`);
           if (lRaw) localSettings = JSON.parse(lRaw);
         } catch {}
         const rawDbLogs = Array.isArray(rawDbSettings.execution_logs) ? rawDbSettings.execution_logs : [];
@@ -321,7 +335,6 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         };
         try {
           localStorage.setItem(`quantum_profile_settings_${user.id}`, JSON.stringify(dbSettings));
-          localStorage.setItem('quantum_profile_settings_default', JSON.stringify(dbSettings));
         } catch {}
         // Permanently repair duplicated execution_logs in Supabase when cleanup collapses entries
         if (supabase && mergedLogs.length !== rawDbLogs.length) {
@@ -509,7 +522,6 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                       lastActivityDate: dbLastAct,
                     });
                     localStorage.setItem(`quantum_progression_${user.id}`, progSnap);
-                    localStorage.setItem('quantum_progression_default', progSnap);
                     localStorage.setItem(`quantum_profile_settings_${user.id}`, JSON.stringify(updatedSettingsWithDecay));
                   } catch {}
 
@@ -712,7 +724,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           lastActivityDate: lastActivityRef.current,
         });
         localStorage.setItem(`quantum_progression_${activeUid}`, progPayload);
-        localStorage.setItem('quantum_progression_default', progPayload);
+        if (!isAuthenticatedUid(userId)) {
+          localStorage.setItem('quantum_progression_default', progPayload);
+        }
       } catch {}
 
       appendLocalActivityLog(activeUid, {
@@ -802,18 +816,14 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       const prevStreak = streakCountRef.current;
       const prevLastAct = lastActivityRef.current;
 
-      // Gather known local active dates so streak === 0 can immediately recover prior consecutive days
-      const localActiveDates: string[] = [];
+      // Gather ONLY strict qualified dates (Daily Bonus earned/claimed) so <50% active days never inflate streak
+      const strictLocalBonusDates: string[] = [];
       try {
         readLocalActivityLogs(activeUid).forEach((item: any) => {
-          if (Number(item?.xp_earned) > 0 && item?.created_at) {
+          const actionLower = String(item?.action_type || '').toLowerCase();
+          if (Number(item?.xp_earned) > 0 && actionLower.includes('daily bonus') && item?.created_at) {
             const d = getLocalDateString(new Date(item.created_at));
-            if (d) localActiveDates.push(d);
-          }
-        });
-        (Array.isArray(currentSettings.execution_logs) ? currentSettings.execution_logs : []).forEach((ex: any) => {
-          if (ex?.date && (ex?.status === 'completed' || Number(ex?.xp_earned) > 0)) {
-            localActiveDates.push(String(ex.date));
+            if (d) strictLocalBonusDates.push(d);
           }
         });
       } catch {}
@@ -825,7 +835,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         lastActivityDate: prevLastAct,
         lastActivityBeforeToday: currentSettings.lastActivityBeforeToday,
         streakShields: currentSettings.streakShields,
-        historicalActiveDates: localActiveDates,
+        historicalActiveDates: strictLocalBonusDates,
       });
 
       if (qual.alreadyQualified) return;
@@ -883,7 +893,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
       try {
         localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(updatedSettings));
-        localStorage.setItem('quantum_profile_settings_default', JSON.stringify(updatedSettings));
+        if (!isAuthenticatedUid(userId)) {
+          localStorage.setItem('quantum_profile_settings_default', JSON.stringify(updatedSettings));
+        }
         localStorage.setItem(`quantum_progression_${activeUid}`, JSON.stringify({
           totalXp: totalXpRef.current,
           pillarXp: pillarXpRef.current,
@@ -955,7 +967,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       const activeUid = userId || 'default';
 
       let existingLocalLogs: any[] = [];
-      for (const k of [`quantum_profile_settings_${activeUid}`, 'quantum_profile_settings_default']) {
+      const localSettingsKeys = isAuthenticatedUid(userId)
+        ? [`quantum_profile_settings_${activeUid}`]
+        : [`quantum_profile_settings_${activeUid}`, 'quantum_profile_settings_default'];
+      for (const k of localSettingsKeys) {
         try {
           const raw = localStorage.getItem(k);
           if (raw) {
@@ -980,7 +995,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
       try {
         localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(mergedSettings));
-        localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+        if (!isAuthenticatedUid(userId)) {
+          localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+        }
       } catch {}
 
       if (logEntry) {
@@ -1071,7 +1088,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     settingsRef.current = updatedSettings;
     try {
       localStorage.setItem(`quantum_profile_settings_${uid}`, JSON.stringify(updatedSettings));
-      localStorage.setItem('quantum_profile_settings_default', JSON.stringify(updatedSettings));
+      if (!isAuthenticatedUid(uid)) {
+        localStorage.setItem('quantum_profile_settings_default', JSON.stringify(updatedSettings));
+      }
     } catch {}
 
     if (supabase && uid !== 'default') {
@@ -1233,7 +1252,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           lastActivityDate: lastActivityRef.current,
         });
         localStorage.setItem(`quantum_progression_${activeUid}`, progPayload);
-        localStorage.setItem('quantum_progression_default', progPayload);
+        if (!isAuthenticatedUid(userIdRef.current)) {
+          localStorage.setItem('quantum_progression_default', progPayload);
+        }
         localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(updatedSettings));
       } catch {}
 
@@ -1445,25 +1466,49 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const [logsRes, bonusRes, execsRes, logicRes, profRes, dailyActRes, completionsRes] = await Promise.all([
-          supabase.from('activity_logs').select('id, action_type, pillar, xp_earned, created_at').eq('user_id', userId).order('created_at', { ascending: true }).limit(1000),
+        const fetchAllActivityLogs = async (targetUid: string): Promise<any[]> => {
+          const rows: any[] = [];
+          let from = 0;
+          const pageSize = 1000;
+          while (true) {
+            const { data, error } = await supabase!
+              .from('activity_logs')
+              .select('id, action_type, pillar, xp_earned, created_at')
+              .eq('user_id', targetUid)
+              .order('created_at', { ascending: true })
+              .range(from, from + pageSize - 1);
+            if (error || !data || data.length === 0) break;
+            rows.push(...data);
+            if (data.length < pageSize) break;
+            from += pageSize;
+          }
+          return rows;
+        };
+
+        const [dbLogs, bonusRes, execsRes, logicRes, profRes, dailyActRes, completionsRes, habitLogsRes, habitsRes, timetableRes] = await Promise.all([
+          fetchAllActivityLogs(userId),
           supabase.from('daily_bonus_log').select('date, tier, bonus_multiplier, created_at').eq('user_id', userId),
           supabase.from('executions').select('id, task_id, date_string, executed_at').eq('user_id', userId),
           supabase.from('logic_xp').select('id, problem_name, xp_gained, created_at').eq('user_id', userId),
           supabase.from('profiles').select('total_xp, pillar_xp, streak_count, last_activity_date, settings').eq('id', userId).single(),
           supabase.from('daily_activity').select('date, activity_count, xp_earned').eq('user_id', userId),
-          supabase.from('daily_completions').select('date, completed').eq('user_id', userId),
+          supabase.from('daily_completions').select('date, task_id, completed').eq('user_id', userId),
+          supabase.from('habit_logs').select('habit_id, completed_date, completed').eq('user_id', userId),
+          supabase.from('habits').select('id, name').eq('user_id', userId),
+          supabase.from('timetable_tasks').select('id, day_of_week, is_weekend').eq('user_id', userId),
         ]);
 
-        const dbLogs: any[] = Array.isArray(logsRes.data) ? logsRes.data : [];
         const dbBonuses: any[] = Array.isArray(bonusRes.data) ? bonusRes.data : [];
         const dbExecs: any[] = Array.isArray(execsRes.data) ? execsRes.data : [];
         const dbLogic: any[] = Array.isArray(logicRes.data) ? logicRes.data : [];
         const dbDailyAct: any[] = Array.isArray(dailyActRes.data) ? dailyActRes.data : [];
         const dbCompletions: any[] = Array.isArray(completionsRes.data) ? completionsRes.data : [];
+        const dbHabitLogs: any[] = Array.isArray(habitLogsRes.data) ? habitLogsRes.data : [];
+        const dbHabits: any[] = Array.isArray(habitsRes.data) ? habitsRes.data : [];
+        const dbTimetableRows: any[] = Array.isArray(timetableRes.data) ? timetableRes.data : [];
         const timetableList: any[] = Array.isArray(profRes.data?.settings?.timetable)
           ? profRes.data.settings.timetable
-          : Array.isArray(settingsRef.current?.timetable) ? settingsRef.current.timetable : [];
+          : (Array.isArray(settingsRef.current?.timetable) ? settingsRef.current.timetable : dbTimetableRows);
         const execLogsFromSettings: any[] = Array.isArray(profRes.data?.settings?.execution_logs)
           ? dedupeExecutionLogs(profRes.data.settings.execution_logs)
           : dedupeExecutionLogs(settingsRef.current?.execution_logs || []);
@@ -1471,9 +1516,11 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         const missingLogInserts: any[] = [];
         const hasLogMatch = (dateStr: string, keyword: string, exactXp?: number) => {
           const lowerKey = keyword.toLowerCase().trim();
+          const prevDay = shiftDateString(dateStr, -1);
+          const nextDay = shiftDateString(dateStr, 1);
           return dbLogs.some(l => {
             const logDate = l.created_at ? getLocalDateString(new Date(l.created_at)) : '';
-            if (logDate !== dateStr) return false;
+            if (logDate !== dateStr && logDate !== prevDay && logDate !== nextDay) return false;
             const actionLower = String(l.action_type || '').toLowerCase();
             if (lowerKey && actionLower.includes(lowerKey)) return true;
             if (exactXp !== undefined && Number(l.xp_earned) === exactXp && !lowerKey) return true;
@@ -1481,45 +1528,45 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           });
         };
 
-        // 1. Backfill missing activity_logs entries for claimed Daily Bonuses (matching actual schema columns: date, tier, bonus_multiplier)
+        // 1. Audit traces for claimed Daily Bonuses & execution logs use 0-XP markers on client sync
+        // so cross-device reconciliation NEVER double-mints XP already handled by addXp / DB triggers.
         for (const bonus of dbBonuses) {
           const bDate = String(bonus.date || '');
           const tier = String(bonus.tier || 'silver');
           if (bDate && !hasLogMatch(bDate, `timetable_${tier}`) && !hasLogMatch(bDate, 'Daily Bonus')) {
-            const tierXp = Math.round((tier === 'platinum' ? 60 : tier === 'gold' ? 40 : 25) * (Number(bonus.bonus_multiplier) || 1));
             missingLogInserts.push({
               user_id: userId,
-              action_type: `[Audit Backfill] Daily Bonus Qualified (${tier} on ${bDate})`,
+              action_type: `[Audit Trace] Daily Bonus Qualified (${tier} on ${bDate})`,
               pillar: 'Mind',
-              xp_earned: tierXp,
+              xp_earned: 0,
               created_at: bonus.created_at || `${bDate}T12:00:00.000Z`,
             });
           }
         }
 
-        // 2. Backfill missing activity_logs entries for completed execution_logs with xp_earned > 0
+        // 2. Audit traces for completed execution_logs missing matching activity_logs entry
         for (const ex of execLogsFromSettings) {
           const xp = Number(ex.xp_earned) || 0;
           const title = String(ex.task_title || ex.title || '').trim();
           const exDate = String(ex.date || (ex.ended_at ? getLocalDateString(new Date(ex.ended_at)) : ''));
           if (xp > 0 && ex.status === 'completed' && exDate && title) {
             const token = title.slice(0, Math.min(18, title.length));
-            if (!hasLogMatch(exDate, token) && !hasLogMatch(exDate, 'Timetable Block')) {
+            if (!hasLogMatch(exDate, token) && !hasLogMatch(exDate, 'Timetable Block') && !hasLogMatch(exDate, 'Routine Task')) {
               const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(ex.pillar)
                 ? ex.pillar
                 : 'Mind';
               missingLogInserts.push({
                 user_id: userId,
-                action_type: `[Audit Backfill] Completed: ${title}`,
+                action_type: `[Audit Trace] Completed: ${title}`,
                 pillar: validPillar,
-                xp_earned: xp,
+                xp_earned: 0,
                 created_at: ex.ended_at || `${exDate}T12:00:00.000Z`,
               });
             }
           }
         }
 
-        // 3. Backfill missing activity_logs entries for logic_xp solves with xp_gained > 0
+        // 3. Audit traces for logic_xp solves missing matching activity_logs entry
         for (const lRow of dbLogic) {
           const xp = Number(lRow.xp_gained) || 0;
           const pName = String(lRow.problem_name || '').trim();
@@ -1527,9 +1574,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           if (xp > 0 && pName && lDate && !hasLogMatch(lDate, pName.slice(0, 18))) {
             missingLogInserts.push({
               user_id: userId,
-              action_type: `[Audit Backfill] Logic: ${pName}`,
+              action_type: `[Audit Trace] Logic: ${pName}`,
               pillar: 'Study',
-              xp_earned: xp,
+              xp_earned: 0,
               created_at: lRow.created_at,
             });
           }
@@ -1614,49 +1661,177 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         const oldLevel = calculateLevel(currentTotal, baselineLevelRef.current);
         const newLevel = calculateLevel(reconciledTotal, baselineLevelRef.current);
 
-        // Compute verifiable consecutive active streak days ending today or yesterday
+        // Strict Streak Rule: A day qualifies ONLY if Daily Bonus was claimed OR >= 50% of scheduled daily target completed
         const todayStr = getLocalDateString();
-        const qualifyingDates = new Set<string>();
-        dbBonuses.forEach(b => { if (b?.date) qualifyingDates.add(String(b.date).slice(0, 10)); });
-        dbDailyAct.forEach(d => {
-          if (d?.date && ((Number(d.activity_count) || 0) > 0 || (Number(d.xp_earned) || 0) > 0)) {
-            qualifyingDates.add(String(d.date).slice(0, 10));
-          }
-        });
-        dbCompletions.forEach(c => {
-          if (c?.date && c.completed !== false) qualifyingDates.add(String(c.date).slice(0, 10));
-        });
-        dbExecs.forEach(ex => {
-          const d = ex?.date_string || (ex?.executed_at ? getLocalDateString(new Date(ex.executed_at)) : '');
-          if (d) qualifyingDates.add(String(d).slice(0, 10));
-        });
-        execLogsFromSettings.forEach(ex => {
-          if (ex?.date && ex?.status !== 'skipped') qualifyingDates.add(String(ex.date).slice(0, 10));
+        const strictQualifiedDates = new Set<string>();
+        dbBonuses.forEach(b => {
+          if (b?.date) strictQualifiedDates.add(String(b.date).slice(0, 10));
         });
         allLogs.forEach(l => {
           const actionLower = String(l?.action_type || '').toLowerCase();
-          if (
-            Number(l?.xp_earned) > 0 &&
-            l?.created_at &&
-            !actionLower.includes('[audit sync]') &&
-            !actionLower.includes('stagnation decay')
-          ) {
+          if (l?.created_at && actionLower.includes('daily bonus')) {
             const d = getLocalDateString(new Date(l.created_at));
-            if (d) qualifyingDates.add(d);
+            if (d) strictQualifiedDates.add(d);
           }
         });
-        const { streak: verifiableStreak, latestActiveDate } = computeConsecutiveActiveStreak(Array.from(qualifyingDates), todayStr);
+
+        // Map timetable titles -> normalized IDs and habit names -> IDs so activity_logs never double-count or miss completions
+        const timetableTitleToId = new Map<string, string>();
+        timetableList.forEach((t: any) => {
+          const tid = normalizeExecutionTaskId(String(t?.id || ''));
+          const titleKey = String(t?.title || '').trim().toLowerCase();
+          if (tid && titleKey) timetableTitleToId.set(titleKey, tid);
+        });
+
+        const settingsHabitsList: any[] = Array.isArray(profRes.data?.settings?.habits)
+          ? profRes.data.settings.habits
+          : [];
+        const habitNameToId = new Map<string, string>();
+        settingsHabitsList.forEach((h: any, idx: number) => {
+          const hid = String(h?.id || `h-${idx}`);
+          const hName = String(h?.name || h?.title || '').trim().toLowerCase();
+          if (hName) habitNameToId.set(hName, hid);
+        });
+
+        // Reconstruct per-date completion ratio (>= 50%) from completions + executions + execution_logs + habit_logs + settings.habitLogs + activity_logs
+        const candidateRatioDates = new Set<string>();
+        const blocksDoneByDate: Record<string, Set<string>> = {};
+        const habitsDoneByDate: Record<string, Set<string>> = {};
+        const todosDoneByDate: Record<string, Set<string>> = {};
+
+        const recordBlockDone = (d: string, rawId: string) => {
+          const ds = String(d || '').slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return;
+          const rawTrim = String(rawId || '').trim();
+          const mappedId = timetableTitleToId.get(rawTrim.toLowerCase()) || normalizeExecutionTaskId(rawTrim) || rawTrim.toLowerCase();
+          if (!mappedId) return;
+          candidateRatioDates.add(ds);
+          if (!blocksDoneByDate[ds]) blocksDoneByDate[ds] = new Set<string>();
+          blocksDoneByDate[ds].add(mappedId);
+        };
+
+        const recordHabitDone = (d: string, rawHabit: string) => {
+          const ds = String(d || '').slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return;
+          const rawTrim = String(rawHabit || '').trim();
+          const mappedId = habitNameToId.get(rawTrim.toLowerCase()) || rawTrim.toLowerCase();
+          if (!mappedId) return;
+          candidateRatioDates.add(ds);
+          if (!habitsDoneByDate[ds]) habitsDoneByDate[ds] = new Set<string>();
+          habitsDoneByDate[ds].add(mappedId);
+        };
+
+        dbCompletions.forEach(c => {
+          if (c?.date && c.completed !== false) recordBlockDone(String(c.date), String(c.task_id || c.id || ''));
+        });
+        dbExecs.forEach(ex => {
+          const d = ex?.date_string || (ex?.executed_at ? getLocalDateString(new Date(ex.executed_at)) : '');
+          if (d) recordBlockDone(String(d), String(ex.task_id || ex.id || ''));
+        });
+        execLogsFromSettings.forEach(ex => {
+          if (ex?.date && ex?.status !== 'skipped') recordBlockDone(String(ex.date), String(ex.task_id || ex.title || ''));
+        });
+        dbHabitLogs.forEach(hl => {
+          const ds = String(hl?.completed_date || '').slice(0, 10);
+          if (hl?.completed) recordHabitDone(ds, String(hl.habit_id || ''));
+        });
+        if (profRes.data?.settings?.habitLogs && typeof profRes.data.settings.habitLogs === 'object') {
+          Object.entries(profRes.data.settings.habitLogs).forEach(([k, val]) => {
+            if ((Number(val) || 0) <= 0) return;
+            const m = String(k).match(/^(.*)_(\d{4}-\d{2}-\d{2})$/);
+            if (m) recordHabitDone(m[2], m[1]);
+          });
+        }
+
+        // Also reconstruct historical habits, timetable tasks, and todos recorded only in activity_logs
+        allLogs.forEach(l => {
+          if (!l?.created_at || (Number(l?.xp_earned) || 0) <= 0) return;
+          const ds = getLocalDateString(new Date(l.created_at));
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return;
+          const rawAct = String(l.action_type || '').trim();
+          const lower = rawAct.toLowerCase();
+          if (lower.startsWith('habit:')) {
+            recordHabitDone(ds, rawAct.slice(6).replace(/\(survival\)/i, '').trim());
+          } else if (
+            lower.startsWith('routine task:') ||
+            lower.startsWith('timetable block:') ||
+            lower.startsWith('completed:') ||
+            lower.startsWith('[audit backfill] execution:') ||
+            lower.startsWith('[audit backfill] completed:')
+          ) {
+            const cleaned = rawAct.replace(/^(\[audit backfill\]\s*)?(routine task|timetable block|execution|completed):\s*/i, '').trim();
+            recordBlockDone(ds, cleaned);
+          } else if (lower.startsWith('todo:') || lower.startsWith('completed todo:') || lower.includes('todo completed')) {
+            candidateRatioDates.add(ds);
+            if (!todosDoneByDate[ds]) todosDoneByDate[ds] = new Set<string>();
+            todosDoneByDate[ds].add(lower);
+          }
+        });
+
+        const uniqueSettingsHabitsCount = settingsHabitsList.length > 0
+          ? new Set(settingsHabitsList.map((h: any, idx: number) => String(h?.name || h?.title || h?.id || idx).trim().toLowerCase())).size
+          : 0;
+        const uniqueDbHabitsCount = dbHabits.length > 0
+          ? new Set(dbHabits.map((h: any) => String(h?.name || h?.title || h?.id || '').trim().toLowerCase()).filter(Boolean)).size
+          : 0;
+        const configuredHabitsCount = uniqueSettingsHabitsCount > 0 ? uniqueSettingsHabitsCount : uniqueDbHabitsCount;
+        const followWknd = profRes.data?.settings?.followWeekendTimetable !== false;
+        candidateRatioDates.forEach(ds => {
+          if (strictQualifiedDates.has(ds)) return;
+          const [yy, mm, dd] = ds.split('-').map(Number);
+          const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay();
+          const isWknd = dow === 0 || dow === 6;
+          const expectedBlocks = (!isWknd || followWknd)
+            ? timetableList.filter((t: any) => {
+                const td = t?.dayOfWeek !== undefined ? Number(t.dayOfWeek) : (t?.day_of_week !== undefined ? Number(t.day_of_week) : -1);
+                return td === -1 || isNaN(td) || td === dow;
+              }).length
+            : 0;
+          const expectedHabits = Math.max(configuredHabitsCount, habitsDoneByDate[ds]?.size || 0);
+          const doneTodos = todosDoneByDate[ds]?.size || 0;
+          const expectedTotal = expectedBlocks + expectedHabits + doneTodos;
+          const doneTotal = (blocksDoneByDate[ds]?.size || 0) + (habitsDoneByDate[ds]?.size || 0) + doneTodos;
+          if (expectedTotal > 0 && doneTotal > 0 && (doneTotal / expectedTotal) >= 0.5) {
+            strictQualifiedDates.add(ds);
+          }
+        });
+
+        // Also preserve today if user's verified lastStreakQualifiedDate === today with 50%+ local check
+        const profLastQual = profRes.data?.settings?.lastStreakQualifiedDate;
+        if (profLastQual && /^\d{4}-\d{2}-\d{2}$/.test(profLastQual) && (blocksDoneByDate[profLastQual]?.size || habitsDoneByDate[profLastQual]?.size || dbBonuses.some(b => String(b?.date).slice(0, 10) === profLastQual))) {
+          strictQualifiedDates.add(profLastQual);
+        }
+
+        const storedShields = Math.max(0, Math.min(3, Number(profRes.data?.settings?.streakShields) || 0));
+        const strictEval = computeStrictQualifiedStreak(
+          Array.from(strictQualifiedDates),
+          todayStr
+        );
+        // If only yesterday was missed (tailDiff === 2) and user has a stored shield while chronological run ended with 0, keep streak alive today so completing today consumes 1 shield
+        const tailMissOnlyOne = strictEval.latestQualifiedDate && calendarDayDiff(todayStr, strictEval.latestQualifiedDate) === 2;
+        const fallbackShieldEval = (strictEval.streak === 0 && tailMissOnlyOne && storedShields > 0)
+          ? computeStrictQualifiedStreak(Array.from(strictQualifiedDates), shiftDateString(todayStr, -2))
+          : null;
+        const verifiableStrictStreak = fallbackShieldEval && fallbackShieldEval.streak > 0 ? fallbackShieldEval.streak : strictEval.streak;
+        const latestQualifiedDate = strictEval.latestQualifiedDate;
         const dbCurrentStreak = Math.max(0, Number(profRes.data?.streak_count ?? streakCountRef.current) || 0);
-        const reconciledStreak = Math.max(dbCurrentStreak, verifiableStreak);
-        const recoveredStreakDelta = Math.max(0, reconciledStreak - dbCurrentStreak);
+        const reconciledStreak = verifiableStrictStreak;
+        const streakDelta = reconciledStreak - dbCurrentStreak;
         const currentLastAct = profRes.data?.last_activity_date || lastActivityRef.current || null;
-        const reconciledLastAct = latestActiveDate && (!currentLastAct || latestActiveDate > currentLastAct)
-          ? latestActiveDate
-          : currentLastAct;
+        const dbActDates = dbDailyAct
+          .filter(d => (Number(d?.activity_count) || 0) > 0 || (Number(d?.xp_earned) || 0) > 0)
+          .map(d => String(d.date).slice(0, 10))
+          .filter(Boolean)
+          .sort();
+        const latestOverallAct = [latestQualifiedDate, dbActDates[dbActDates.length - 1], currentLastAct]
+          .filter(Boolean)
+          .sort()
+          .pop() || null;
+        const reconciledLastAct = latestOverallAct;
 
         if (
           recoveredXp > 0 ||
-          recoveredStreakDelta > 0 ||
+          streakDelta !== 0 ||
           reconciledPillars.Study !== currentPillars.Study ||
           reconciledPillars.Health !== currentPillars.Health ||
           reconciledPillars.Finance !== currentPillars.Finance ||
@@ -1667,7 +1842,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           pillarXpRef.current = reconciledPillars;
           totalXpRef.current = reconciledTotal;
 
-          if (reconciledStreak > dbCurrentStreak) {
+          if (reconciledStreak !== dbCurrentStreak) {
             setStreakCount(reconciledStreak);
             streakCountRef.current = reconciledStreak;
           }
@@ -1684,13 +1859,12 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               lastActivityDate: reconciledLastAct,
             });
             localStorage.setItem(`quantum_progression_${activeUid}`, progSnap);
-            localStorage.setItem('quantum_progression_default', progSnap);
           } catch {}
 
           const cleanSettings: any = { ...(profRes.data?.settings || settingsRef.current || {}) };
           delete cleanSettings.activeSlumpNotice;
-          if (reconciledStreak > dbCurrentStreak && latestActiveDate) {
-            cleanSettings.lastStreakQualifiedDate = latestActiveDate;
+          if (streakDelta !== 0) {
+            cleanSettings.lastStreakQualifiedDate = latestQualifiedDate;
             setSettings(cleanSettings);
             settingsRef.current = cleanSettings;
           }
@@ -1703,10 +1877,12 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             settings: cleanSettings,
           }).eq('id', userId);
 
-          if (recoveredStreakDelta > 0) {
+          if (streakDelta !== 0) {
             notifier.recordEvent(
-              'Streak Restored',
-              `Restored ${reconciledStreak}-day streak from verified multi-day completion logs (+${recoveredStreakDelta}d)`,
+              streakDelta > 0 ? 'Streak Restored (50%+ Rule)' : 'Streak Calibrated (50%+ Rule)',
+              streakDelta > 0
+                ? `Restored ${reconciledStreak}-day streak from verified 50%+ / Daily Bonus days (+${streakDelta}d)`
+                : `Calibrated streak from ${dbCurrentStreak}d to ${reconciledStreak}d (strict >= 50% Daily Target / Daily Bonus rule)`,
               'streak-recover'
             );
           }
@@ -1772,11 +1948,12 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
         const msgParts: string[] = [];
         if (recoveredXp > 0) msgParts.push(`+${recoveredXp} XP`);
-        if (recoveredStreakDelta > 0) msgParts.push(`${reconciledStreak}-day streak restored`);
+        if (streakDelta > 0) msgParts.push(`${reconciledStreak}-day streak restored`);
+        if (streakDelta < 0) msgParts.push(`streak calibrated to ${reconciledStreak}d (50%+ rule)`);
         if (missingLogInserts.length > 0) msgParts.push(`${missingLogInserts.length} missing log(s) backfilled`);
         const msg = msgParts.length > 0
           ? `Reconciled ${msgParts.join(', ')}.`
-          : `All ${allLogs.length} activity logs & ${reconciledStreak}-day streak verified (${reconciledTotal.toLocaleString()} XP).`;
+          : `All ${allLogs.length} activity logs & ${reconciledStreak}-day strict streak verified (${reconciledTotal.toLocaleString()} XP).`;
 
         if (!silent && msgParts.length > 0) {
           toast.success(`🔍 ${msg}`, { duration: 5000 });
@@ -1828,6 +2005,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     <ProgressionContext.Provider
       value={{
         state: {
+          userId: userIdState,
           xp: pillarXp,
           totalXp,
           level: levelObj,
@@ -1874,7 +2052,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           if (updates.onboarding_completed !== undefined) {
             setOnboardingCompleted(updates.onboarding_completed);
             localStorage.setItem(`quantum_onboarding_${activeUid}`, updates.onboarding_completed.toString());
-            localStorage.setItem('quantum_onboarding_default', updates.onboarding_completed.toString());
+            if (!isAuthenticatedUid(userIdRef.current)) {
+              localStorage.setItem('quantum_onboarding_default', updates.onboarding_completed.toString());
+            }
           }
           if (updates.display_name) setDisplayName(updates.display_name);
           if (updates.settings) {
@@ -1896,7 +2076,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             settingsRef.current = mergedSettings;
             try {
               localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(mergedSettings));
-              localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+              if (!isAuthenticatedUid(userIdRef.current)) {
+                localStorage.setItem('quantum_profile_settings_default', JSON.stringify(mergedSettings));
+              }
               if (mergedSettings.todos) {
                 localStorage.setItem(`quantum_todos_${activeUid}`, JSON.stringify(mergedSettings.todos));
               }

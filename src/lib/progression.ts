@@ -328,6 +328,101 @@ export function computeConsecutiveActiveStreak(
   return { streak, latestActiveDate: startDate };
 }
 
+export function computeStrictQualifiedStreak(
+  strictQualifiedDates: string[],
+  todayStr: string,
+  options?: { initialShields?: number }
+): {
+  streak: number;
+  latestQualifiedDate: string | null;
+  shieldsRemaining: number;
+  shieldsConsumed: number;
+  pendingSingleDayMiss: boolean;
+} {
+  const validDates = Array.from(
+    new Set(strictQualifiedDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= todayStr))
+  ).sort();
+
+  const baseShields = Math.max(0, Math.min(3, Number(options?.initialShields) || 0));
+
+  if (validDates.length === 0) {
+    return {
+      streak: 0,
+      latestQualifiedDate: null,
+      shieldsRemaining: baseShields,
+      shieldsConsumed: 0,
+      pendingSingleDayMiss: false,
+    };
+  }
+
+  // Walk chronologically to evaluate consecutive runs with strict 1-day-max shield policy:
+  // - Earn 1 shield per 7-day streak milestone (max 3).
+  // - A single missed day (diff === 2) can consume 1 shield to preserve the streak.
+  // - Two or more continuous missed days (diff >= 3) ALWAYS break the streak (never shieldable).
+  let runStreak = 0;
+  let runShields = baseShields;
+  let runShieldsConsumed = 0;
+  let prevDate: string | null = null;
+
+  for (const d of validDates) {
+    if (!prevDate) {
+      runStreak = 1;
+    } else {
+      const diff = calendarDayDiff(d, prevDate);
+      if (diff === 1) {
+        runStreak += 1;
+        if (runStreak % 7 === 0 && runShields < 3) {
+          runShields = Math.min(3, runShields + 1);
+        }
+      } else if (diff === 2 && runShields > 0) {
+        // Exactly 1 day missed between qualified dates -> protect with 1 shield
+        runShields -= 1;
+        runShieldsConsumed += 1;
+        runStreak += 1;
+      } else {
+        // 2+ continuous missed days OR 1 missed day with 0 shields -> streak resets
+        runStreak = 1;
+        runShields = 0;
+        runShieldsConsumed = 0;
+      }
+    }
+    prevDate = d;
+  }
+
+  const latestQualifiedDate = validDates[validDates.length - 1];
+  const tailDiff = calendarDayDiff(todayStr, latestQualifiedDate);
+
+  // Active if qualified today (tailDiff === 0) or yesterday (tailDiff === 1),
+  // OR if only yesterday was missed (tailDiff === 2) and at least 1 shield is armed to cover it today.
+  if (tailDiff <= 1) {
+    return {
+      streak: runStreak,
+      latestQualifiedDate,
+      shieldsRemaining: runShields,
+      shieldsConsumed: runShieldsConsumed,
+      pendingSingleDayMiss: false,
+    };
+  }
+
+  if (tailDiff === 2 && runShields > 0) {
+    return {
+      streak: runStreak,
+      latestQualifiedDate,
+      shieldsRemaining: runShields,
+      shieldsConsumed: runShieldsConsumed,
+      pendingSingleDayMiss: true,
+    };
+  }
+
+  return {
+    streak: 0,
+    latestQualifiedDate,
+    shieldsRemaining: 0,
+    shieldsConsumed: 0,
+    pendingSingleDayMiss: false,
+  };
+}
+
 export interface StreakQualificationResult {
   alreadyQualified: boolean;
   nextStreak: number;
@@ -346,6 +441,7 @@ export function resolveStreakQualification(params: {
   lastActivityBeforeToday?: string | null;
   streakShields?: number;
   historicalActiveDates?: string[];
+  strictOnlyRecovery?: boolean;
 }): StreakQualificationResult {
   const {
     today,
@@ -359,7 +455,7 @@ export function resolveStreakQualification(params: {
 
   const safeCurrent = Math.max(0, Number(currentStreak) || 0);
   const initialShields = streakShields !== undefined
-    ? Math.max(0, Number(streakShields) || 0)
+    ? Math.max(0, Math.min(3, Number(streakShields) || 0))
     : Math.min(3, Math.floor(safeCurrent / 7));
 
   if (lastQualifiedDate === today && safeCurrent > 0) {
@@ -374,14 +470,14 @@ export function resolveStreakQualification(params: {
     };
   }
 
+  // Strictly anchor consecutive advancement to the last date a streak was actually qualified (>= 50% or bonus)
+  // rather than generic XP activity_date so morning XP never blocks or advances improperly.
   const anchorDate =
     lastQualifiedDate && lastQualifiedDate < today
       ? lastQualifiedDate
-      : lastActivityDate && lastActivityDate < today
-        ? lastActivityDate
-        : lastActivityBeforeToday && lastActivityBeforeToday < today
-          ? lastActivityBeforeToday
-          : null;
+      : lastActivityBeforeToday && lastActivityBeforeToday < today
+        ? lastActivityBeforeToday
+        : (!lastQualifiedDate && lastActivityDate && lastActivityDate < today ? lastActivityDate : null);
 
   let nextStreak = safeCurrent;
   let nextShields = initialShields;
@@ -395,10 +491,12 @@ export function resolveStreakQualification(params: {
       nextStreak = safeCurrent + 1;
     } else if (diffDays > 1) {
       missedDays = diffDays - 1;
-      if (missedDays <= nextShields && nextShields > 0) {
+      // Strict Shield Rule: 1 shield protects ONLY a single missed day (missedDays === 1).
+      // Users CANNOT use shields across 2 or more continuous missed days (missedDays >= 2).
+      if (missedDays === 1 && nextShields > 0) {
         shieldUsed = true;
         nextStreak = safeCurrent + 1;
-        nextShields = Math.max(0, nextShields - missedDays);
+        nextShields = Math.max(0, nextShields - 1);
       } else {
         nextStreak = 1;
         if (safeCurrent > 0) streakReset = true;
@@ -412,9 +510,14 @@ export function resolveStreakQualification(params: {
 
   let recoveredHistorical = false;
   if (safeCurrent === 0 && historicalActiveDates.length > 0) {
-    const { streak: historicalStreak } = computeConsecutiveActiveStreak([...historicalActiveDates, today], today);
+    const { streak: historicalStreak, shieldsRemaining } = computeStrictQualifiedStreak(
+      [...historicalActiveDates, today],
+      today,
+      { initialShields }
+    );
     if (historicalStreak > nextStreak) {
       nextStreak = historicalStreak;
+      nextShields = shieldsRemaining;
       streakReset = false;
       recoveredHistorical = true;
     }

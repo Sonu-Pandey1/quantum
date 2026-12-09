@@ -13,7 +13,7 @@ import {
   getBareMinimumProtocol, 
   type MentorStateTelemetry 
 } from '../lib/mentorEngine';
-import { getLocalDateString } from '../lib/utils';
+import { getLocalDateString, isAuthenticatedUid } from '../lib/utils';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 
@@ -29,7 +29,7 @@ export function AIMentorWidget({
   onNavigateToTargets
 }: AIMentorWidgetProps) {
   const { state, addXp, refuelStreakShield } = useProgression();
-  const userId = state.displayName || 'default';
+  const userId = state.userId || state.displayName || 'default';
   
   const { tasks, completions } = useTimetable(userId, state.settings?.timetable);
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
@@ -87,15 +87,21 @@ export function AIMentorWidget({
     completions.forEach((c: any) => {
       if (c?.completed !== false && (c?.task_id || c?.id)) set.add(String(c.task_id || c.id));
     });
-    const execKeys = [
-      `quantum_exec_${userId}_${todayStr}`,
-      `quantum_exec_default_${todayStr}`,
-      `quantum_exec_${todayStr}`,
-      `quantum_daily_completions_${userId}_${todayStr}`,
-      `quantum_daily_completions_default_${todayStr}`,
-      `quantum_daily_completions_${todayStr}`,
-    ];
-    execKeys.forEach(k => {
+    const execKeys = isAuthenticatedUid(userId)
+      ? [`quantum_exec_${userId}_${todayStr}`]
+      : [
+          `quantum_exec_${userId}_${todayStr}`,
+          `quantum_exec_default_${todayStr}`,
+          `quantum_exec_${todayStr}`,
+        ];
+    const compKeys = isAuthenticatedUid(userId)
+      ? [`quantum_daily_completions_${userId}_${todayStr}`]
+      : [
+          `quantum_daily_completions_${userId}_${todayStr}`,
+          `quantum_daily_completions_default_${todayStr}`,
+          `quantum_daily_completions_${todayStr}`,
+        ];
+    [...execKeys, ...compKeys].forEach(k => {
       const raw = localStorage.getItem(k);
       if (raw) {
         try {
@@ -120,15 +126,21 @@ export function AIMentorWidget({
       completions.forEach((c: any) => {
         if (c?.completed !== false && (c?.task_id || c?.id)) set.add(String(c.task_id || c.id));
       });
-      const execKeys = [
-        `quantum_exec_${userId}_${todayStr}`,
-        `quantum_exec_default_${todayStr}`,
-        `quantum_exec_${todayStr}`,
-        `quantum_daily_completions_${userId}_${todayStr}`,
-        `quantum_daily_completions_default_${todayStr}`,
-        `quantum_daily_completions_${todayStr}`,
-      ];
-      execKeys.forEach(k => {
+      const legacyExecKeys = isAuthenticatedUid(userId)
+        ? [`quantum_exec_${userId}_${todayStr}`]
+        : [
+            `quantum_exec_${userId}_${todayStr}`,
+            `quantum_exec_default_${todayStr}`,
+            `quantum_exec_${todayStr}`,
+          ];
+      const legacyCompKeys = isAuthenticatedUid(userId)
+        ? [`quantum_daily_completions_${userId}_${todayStr}`]
+        : [
+            `quantum_daily_completions_${userId}_${todayStr}`,
+            `quantum_daily_completions_default_${todayStr}`,
+            `quantum_daily_completions_${todayStr}`,
+          ];
+      [...legacyExecKeys, ...legacyCompKeys].forEach(k => {
         const raw = localStorage.getItem(k);
         if (raw) {
           try {

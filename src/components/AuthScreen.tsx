@@ -10,6 +10,7 @@ export function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<'login' | 'signup'>('login');
 
   const handleAuth = async (e: React.FormEvent) => {
@@ -18,19 +19,40 @@ export function AuthScreen() {
       setError("Database connection offline.");
       return;
     }
-    
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Please enter a valid email address (e.g. name@gmail.com).');
+      return;
+    }
+    if (!password || password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
     setLoading(true);
     setError('');
+    setNotice('');
     audio.playClick();
 
     try {
       if (mode === 'signup') {
-        const { error } = await supabase.auth.signUp({ email, password });
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            emailRedirectTo: window.location.origin,
+          },
+        });
         if (error) throw error;
-        setMode('login');
-        setError('Clearance granted. Please log in.'); // Actually not an error, just a message
+        if (data.session) {
+          audio.playSuccess();
+        } else {
+          setMode('login');
+          setNotice('Account created. Check your email inbox to confirm (or sign in immediately if email confirmation is disabled).');
+        }
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
         if (error) throw error;
         audio.playSuccess();
       }
@@ -126,6 +148,12 @@ export function AuthScreen() {
             {error && (
               <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-xs text-red-400 font-medium text-center">
                 {error}
+              </div>
+            )}
+
+            {notice && (
+              <div className="p-3 bg-emerald-500/10 border border-emerald-500/25 rounded-lg text-xs text-emerald-300 font-medium text-center">
+                {notice}
               </div>
             )}
 
