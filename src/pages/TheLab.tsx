@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Activity, HeartPulse, Moon, Scale, Droplets, 
@@ -58,29 +58,103 @@ export function TheLab() {
 
   const todayDateStr = getLocalDateString();
 
-  // ── 1. Health Ledger State (Zero Dummy Data — Real Persistence) ─────
+  // ── 1. Health Ledger State (Zero Dummy Data — Real Supabase & Local Persistence) ─
   const ledgerStorageKey = `quantum_health_ledger_${uid}`;
-  const readLedgerEntries = (): BioLedgerEntry[] => {
-    const saved = localStorage.getItem(ledgerStorageKey);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed
-            .filter((e: any) => !(LEGACY_BIO_SEED_IDS.has(e.id) && String(e.date || '').startsWith('2026-10-')))
-            .map((e: any) => ({ ...e, category: normalizeBioCategory(e.category) }));
-        }
-      } catch {}
+  const hydratedLedgerUidRef = useRef<string | null>(null);
+  const [, setDbBiometricsRows] = useState<any[]>([]);
+
+  const mergeAndCleanLedger = (localList: any[], remoteList: any[]): BioLedgerEntry[] => {
+    const byId = new Map<string, BioLedgerEntry>();
+    const combined = [...(Array.isArray(remoteList) ? remoteList : []), ...(Array.isArray(localList) ? localList : [])];
+    for (const raw of combined) {
+      if (!raw || !raw.id) continue;
+      if (LEGACY_BIO_SEED_IDS.has(String(raw.id))) continue;
+      const item: BioLedgerEntry = {
+        ...raw,
+        category: normalizeBioCategory(String(raw.category || 'protocol')),
+      };
+      if (!byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
     }
-    return [];
+    return Array.from(byId.values()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   };
 
-  const [entries, setEntries] = useState<BioLedgerEntry[]>(readLedgerEntries);
+  const readLedgerEntries = (targetKey = ledgerStorageKey): BioLedgerEntry[] => {
+    const saved = localStorage.getItem(targetKey);
+    const localParsed = saved ? (() => { try { const p = JSON.parse(saved); return Array.isArray(p) ? p : []; } catch { return []; } })() : [];
+    const remoteParsed = Array.isArray(state.settings?.healthLedger) ? state.settings.healthLedger : [];
+    return mergeAndCleanLedger(localParsed, remoteParsed);
+  };
+
+  const [entries, setEntries] = useState<BioLedgerEntry[]>(() => readLedgerEntries(ledgerStorageKey));
+
+  // Re-hydrate safely whenever uid / state.settings.healthLedger resolves asynchronously (prevents empty 'operator' state from overwriting real entries)
+  useEffect(() => {
+    const targetKey = `quantum_health_ledger_${uid}`;
+    if (hydratedLedgerUidRef.current !== targetKey || Array.isArray(state.settings?.healthLedger)) {
+      const merged = readLedgerEntries(targetKey);
+      hydratedLedgerUidRef.current = targetKey;
+      setEntries(merged);
+      localStorage.setItem(targetKey, JSON.stringify(merged));
+    }
+  }, [uid, state.settings?.healthLedger]);
+
+  const persistLedgerToProfile = (nextEntries: BioLedgerEntry[]) => {
+    const cleaned = mergeAndCleanLedger(nextEntries, []);
+    localStorage.setItem(ledgerStorageKey, JSON.stringify(cleaned));
+    if (state.displayName) {
+      void updateProfile({
+        settings: {
+          healthLedger: cleaned,
+        }
+      }).catch(err => console.warn('[TheLab] healthLedger sync warning:', err));
+    }
+  };
 
   useEffect(() => {
+    if (hydratedLedgerUidRef.current !== ledgerStorageKey) return;
     localStorage.setItem(ledgerStorageKey, JSON.stringify(entries));
     window.dispatchEvent(new CustomEvent('quantum_health_ledger_updated', { detail: entries }));
   }, [entries, ledgerStorageKey]);
+
+  // Fetch real daily_biometrics rows from Supabase on mount
+  useEffect(() => {
+    let active = true;
+    const loadRemoteBiometrics = async () => {
+      if (!supabase) return;
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.user) return;
+        const { data, error } = await supabase
+          .from('daily_biometrics')
+          .select('*')
+          .eq('user_id', session.user.id)
+          .order('log_date', { ascending: false })
+          .limit(14);
+        if (!error && Array.isArray(data) && active) {
+          setDbBiometricsRows(data);
+          const todayRow = data.find((r: any) => r.log_date === todayDateStr);
+          if (todayRow) {
+            const w = Number(todayRow.weight_kg) || 0;
+            const wl = Number(todayRow.water_liters) || 0;
+            const sl = Number(todayRow.sleep_hours) || 0;
+            if (w > 0 || wl > 0 || sl > 0) {
+              setBioStats(prev => ({
+                weightKg: prev.weightKg > 0 ? prev.weightKg : w,
+                waterLiters: prev.waterLiters > 0 ? prev.waterLiters : wl,
+                sleepHours: prev.sleepHours > 0 ? prev.sleepHours : sl,
+              }));
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[TheLab] daily_biometrics fetch warning:', err);
+      }
+    };
+    void loadRemoteBiometrics();
+    return () => { active = false; };
+  }, [todayDateStr]);
 
   const loadCarriedWeight = (ledgerList: BioLedgerEntry[]): number => {
     const ledgerWeight = ledgerList.find(e => e.category === 'mass' && Number(e.value) > 0);
@@ -190,7 +264,7 @@ export function TheLab() {
   // ── 3. Bio Protocols / Missions State ────────────────────────────────
   const missionsKey = `quantum_bio_missions_${uid}`;
   const [protocols, setProtocols] = useState<BioMission[]>(() => {
-    if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions) && state.settings.bioMissions.length > 0) {
+    if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions)) {
       return state.settings.bioMissions.map((m: BioMission) => ({
         ...m,
         completed: m.lastCompletedDate === todayDateStr ? (m.completed ?? false) : false
@@ -200,7 +274,7 @@ export function TheLab() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed.map((m: BioMission) => ({
             ...m,
             completed: m.lastCompletedDate === todayDateStr ? (m.completed ?? false) : false
@@ -208,12 +282,24 @@ export function TheLab() {
         }
       } catch {}
     }
-    return DEFAULT_PROTOCOLS;
+    return [];
   });
 
   useEffect(() => {
+    if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions)) {
+      setProtocols(
+        state.settings.bioMissions.map((m: BioMission) => ({
+          ...m,
+          completed: m.lastCompletedDate === todayDateStr ? (m.completed ?? false) : false
+        }))
+      );
+    }
+  }, [state.settings?.bioMissions, todayDateStr]);
+
+  useEffect(() => {
+    if (!state.displayName) return;
     localStorage.setItem(missionsKey, JSON.stringify(protocols));
-  }, [protocols, missionsKey]);
+  }, [protocols, missionsKey, state.displayName]);
 
   const persistProtocolsToProfile = async (nextProtocols: BioMission[]) => {
     localStorage.setItem(missionsKey, JSON.stringify(nextProtocols));
@@ -406,7 +492,11 @@ export function TheLab() {
       xpAwarded: earnedXp,
     };
 
-    setEntries(prev => [newEntry, ...prev]);
+    setEntries(prev => {
+      const next = [newEntry, ...prev];
+      persistLedgerToProfile(next);
+      return next;
+    });
 
     // Update synced bio state if applicable & auto-check matching habits
     if (mCategory === 'hydration') {
@@ -470,7 +560,11 @@ export function TheLab() {
 
   const handleDeleteEntry = (id: string) => {
     audio.playClick();
-    setEntries(prev => prev.filter(e => e.id !== id));
+    setEntries(prev => {
+      const next = prev.filter(e => e.id !== id);
+      persistLedgerToProfile(next);
+      return next;
+    });
     toast.success('Log entry removed from Health Ledger');
   };
 
@@ -506,7 +600,11 @@ export function TheLab() {
       date: todayDateStr,
       xpAwarded: xpToAward,
     };
-    setEntries(prev => [newEntry, ...prev]);
+    setEntries(prev => {
+      const next = [newEntry, ...prev];
+      persistLedgerToProfile(next);
+      return next;
+    });
 
     if (nextWater >= metrics.waterGoalL) {
       syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
@@ -660,7 +758,11 @@ export function TheLab() {
       date: todayDateStr,
       xpAwarded: earned,
     };
-    setEntries(prev => [newEntry, ...prev]);
+    setEntries(prev => {
+      const next = [newEntry, ...prev];
+      persistLedgerToProfile(next);
+      return next;
+    });
 
     await appendExecutionLog({
       id: `lab-bp-${Date.now()}`,
@@ -1036,7 +1138,34 @@ export function TheLab() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        {protocols.length === 0 && (
+          <div className="p-6 rounded-2xl border border-dashed border-white/10 bg-white/[0.02] text-center space-y-3">
+            <p className="text-xs font-bold text-textMuted uppercase tracking-wider">No Bio-Optimization Protocols Configured</p>
+            <p className="text-[11px] text-textMuted/70">Create your own daily health protocol or optionally load starter templates.</p>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                onClick={handleOpenAddProtocol}
+                className="py-1.5 px-3.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all"
+              >
+                + Create Protocol
+              </button>
+              <button
+                onClick={async () => {
+                  audio.playSuccess();
+                  const fresh = DEFAULT_PROTOCOLS.map(p => ({ ...p, completed: false }));
+                  setProtocols(fresh);
+                  await persistProtocolsToProfile(fresh);
+                  toast.success('Loaded starter bio-protocols.');
+                }}
+                className="py-1.5 px-3.5 bg-white/5 hover:bg-white/10 border border-white/10 text-textMuted hover:text-white rounded-xl text-[10px] font-black uppercase tracking-wider transition-all"
+              >
+                Load Starter Templates
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className={protocols.length === 0 ? 'hidden' : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3'}>
           {protocols.map(p => (
             <div
               key={p.id}

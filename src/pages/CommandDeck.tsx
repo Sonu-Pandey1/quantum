@@ -14,7 +14,7 @@ import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 import { EngineCard } from '../components/EngineCard';
 import { AIMentorWidget } from '../components/AIMentorWidget';
-import { type BioMission, DEFAULT_PROTOCOLS } from '../lib/bioProtocols';
+import { type BioMission } from '../lib/bioProtocols';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
 import {
   getLocalDateString,
@@ -609,7 +609,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   // ─── BIO-OPTIMIZATION PROTOCOLS (HEALTH TASKS) ─────────────────────────
   const bioMissionsKey = `quantum_bio_missions_${uid}`;
   const [protocols, setProtocols] = useState<BioMission[]>(() => {
-    if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions) && state.settings.bioMissions.length > 0) {
+    if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions)) {
       return state.settings.bioMissions.map((m: BioMission) => ({
         ...m,
         completed: m.lastCompletedDate === todayStr ? (m.completed ?? false) : false
@@ -619,7 +619,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed.map((m: BioMission) => ({
             ...m,
             completed: m.lastCompletedDate === todayStr ? (m.completed ?? false) : false
@@ -627,12 +627,24 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         }
       } catch {}
     }
-    return DEFAULT_PROTOCOLS;
+    return [];
   });
 
   useEffect(() => {
+    if (state.settings?.bioMissions && Array.isArray(state.settings.bioMissions)) {
+      setProtocols(
+        state.settings.bioMissions.map((m: BioMission) => ({
+          ...m,
+          completed: m.lastCompletedDate === todayStr ? (m.completed ?? false) : false
+        }))
+      );
+    }
+  }, [state.settings?.bioMissions, todayStr]);
+
+  useEffect(() => {
+    if (!state.displayName) return;
     localStorage.setItem(bioMissionsKey, JSON.stringify(protocols));
-  }, [protocols, bioMissionsKey]);
+  }, [protocols, bioMissionsKey, state.displayName]);
 
   const persistProtocolsToProfile = async (nextProtocols: BioMission[]) => {
     localStorage.setItem(bioMissionsKey, JSON.stringify(nextProtocols));
@@ -3947,6 +3959,12 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         </div>
 
         {/* Protocols Grid */}
+        {protocols.length === 0 ? (
+          <div className="p-6 rounded-2xl border border-dashed border-white/10 bg-white/[0.02] text-center space-y-1.5">
+            <p className="text-xs font-bold text-textMuted uppercase tracking-wider">No Active Bio-Optimization Protocols</p>
+            <p className="text-[11px] text-textMuted/70">Create a protocol above or open Full Lab to calibrate daily health missions.</p>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {protocols.map(p => {
             const isCompleted = p.completed;
@@ -4019,6 +4037,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             );
           })}
         </div>
+        )}
       </div>
 
       {/* ─── MODAL: ADD / EDIT HABIT PROTOCOL ─── */}

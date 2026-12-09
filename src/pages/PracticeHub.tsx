@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { audio } from '../lib/audio';
-import { useProgression } from '../hooks/useProgression';
+import { useProgression, getLevelProgress } from '../hooks/useProgression';
 import { getLocalDateString } from '../lib/utils';
 import { QUESTIONS } from '../lib/questions';
 import type { Question } from '../lib/questions';
@@ -649,14 +649,10 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
 
   // ── Pillar-level analytics (Study only in Practice Hub) ─────────────
   const studyXp   = state?.xp?.Study ?? 0;
-  const studyLevel = state?.level?.Study ?? 1;
-  // XP needed for next raw level — same formula as useProgression
-  const xpForLevel = (lvl: number) => Math.pow(lvl - 1, 1.5) * 100;
-  const nextLevelXp = xpForLevel(studyLevel + 1);
-  const prevLevelXp = xpForLevel(studyLevel);
-  const studyProgress = nextLevelXp > prevLevelXp
-    ? Math.min(100, ((studyXp - prevLevelXp) / (nextLevelXp - prevLevelXp)) * 100)
-    : 100;
+  const studyProg = getLevelProgress(studyXp, state?.baselineLevel || 0);
+  const studyLevel = studyProg.level;
+  const nextLevelXp = studyProg.nextLevelXp;
+  const studyProgress = studyProg.progressPct;
 
   const studyRank = studyLevel < 5 ? 'Novice' : studyLevel < 15 ? 'Scholar' : studyLevel < 30 ? 'Expert' : studyLevel < 50 ? 'Sage' : 'Master Mind';
 

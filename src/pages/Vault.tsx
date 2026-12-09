@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Briefcase, TrendingUp, DollarSign, Wallet, 
@@ -9,6 +9,7 @@ import { useProgression, type Pillar } from '../hooks/useProgression';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 import { getLocalDateString } from '../lib/utils';
+import { supabase } from '../lib/supabaseClient';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 
@@ -28,20 +29,33 @@ export function Vault() {
   const { xp, level, displayName } = state;
   const uid = displayName || 'operator';
 
-  // ── Financial Ledger State (Zero Fake Entries) ───────────────────────
+  // ── Financial Ledger State (Zero Fake Entries — Synced with Supabase) ──
   const storageKey = `quantum_vault_ledger_${uid}`;
-  const [entries, setEntries] = useState<LedgerEntry[]>(() => {
-    const stripSeeds = (arr: any[]) =>
-      arr.filter((item: any) => !(LEGACY_VAULT_SEED_IDS.has(item.id) && String(item.date || '').startsWith('2026-10-')));
+  const hydratedVaultKeyRef = useRef<string | null>(null);
 
-    const saved = localStorage.getItem(storageKey);
+  const stripSeeds = (arr: any[]): LedgerEntry[] =>
+    (Array.isArray(arr) ? arr : []).filter((item: any) => item && item.id && !LEGACY_VAULT_SEED_IDS.has(String(item.id)));
+
+  const mergeVaultEntries = (localList: any[], remoteList: any[]): LedgerEntry[] => {
+    const byId = new Map<string, LedgerEntry>();
+    for (const raw of [...(Array.isArray(remoteList) ? remoteList : []), ...localList]) {
+      const cleaned = stripSeeds([raw]);
+      if (cleaned.length > 0 && !byId.has(cleaned[0].id)) {
+        byId.set(cleaned[0].id, cleaned[0]);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  };
+
+  const readLocalVault = (targetUid: string): LedgerEntry[] => {
+    const saved = localStorage.getItem(`quantum_vault_ledger_${targetUid}`);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return stripSeeds(parsed);
       } catch {}
     }
-    const legacy = localStorage.getItem(`quantum_investments_${uid}`);
+    const legacy = localStorage.getItem(`quantum_investments_${targetUid}`);
     if (legacy) {
       try {
         const parsed = JSON.parse(legacy);
@@ -49,10 +63,78 @@ export function Vault() {
       } catch {}
     }
     return [];
-  });
+  };
 
-  // Persist locally & notify LedgerCard
+  const [entries, setEntries] = useState<LedgerEntry[]>(() =>
+    mergeVaultEntries(readLocalVault(uid), Array.isArray(state.settings?.vaultLedger) ? state.settings.vaultLedger : [])
+  );
+
+  // Safe async re-hydration when displayName or profile settings load
   useEffect(() => {
+    const targetKey = `quantum_vault_ledger_${uid}`;
+    if (hydratedVaultKeyRef.current !== targetKey || Array.isArray(state.settings?.vaultLedger)) {
+      const merged = mergeVaultEntries(readLocalVault(uid), Array.isArray(state.settings?.vaultLedger) ? state.settings.vaultLedger : []);
+      hydratedVaultKeyRef.current = targetKey;
+      setEntries(merged);
+      localStorage.setItem(targetKey, JSON.stringify(merged));
+      localStorage.setItem(`quantum_investments_${uid}`, JSON.stringify(merged));
+    }
+  }, [uid, state.settings?.vaultLedger]);
+
+  // Also hydrate investment entries from Supabase `investments` table on mount
+  useEffect(() => {
+    let active = true;
+    const loadRemoteInvestments = async () => {
+      if (!supabase) return;
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.user) return;
+        const { data, error } = await supabase
+          .from('investments')
+          .select('id, description, amount, created_at')
+          .eq('user_id', session.user.id)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!error && Array.isArray(data) && active && data.length > 0) {
+          const mappedRemote: LedgerEntry[] = data.map((row: any) => ({
+            id: `db-${row.id}`,
+            title: row.description,
+            amount: Number(row.amount) || 0,
+            type: 'investment',
+            pillar: 'Finance',
+            date: row.created_at ? getLocalDateString(new Date(row.created_at)) : getLocalDateString(),
+          }));
+          setEntries(prev => {
+            // Avoid duplicating entries that share exact title+amount+date from local creation
+            const existingSignatures = new Set(prev.map(p => `${p.title.toLowerCase()}|${p.amount}|${p.date}`));
+            const freshFromDb = mappedRemote.filter(r => !prev.some(p => p.id === r.id) && !existingSignatures.has(`${r.title.toLowerCase()}|${r.amount}|${r.date}`));
+            if (freshFromDb.length === 0) return prev;
+            return [...prev, ...freshFromDb].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          });
+        }
+      } catch (err) {
+        console.warn('[Vault] investments fetch warning:', err);
+      }
+    };
+    void loadRemoteInvestments();
+    return () => { active = false; };
+  }, []);
+
+  const persistVaultToProfile = (nextEntries: LedgerEntry[]) => {
+    localStorage.setItem(storageKey, JSON.stringify(nextEntries));
+    localStorage.setItem(`quantum_investments_${uid}`, JSON.stringify(nextEntries));
+    if (state.displayName) {
+      void updateProfile({
+        settings: {
+          vaultLedger: nextEntries,
+        }
+      }).catch(err => console.warn('[Vault] profile sync warning:', err));
+    }
+  };
+
+  // Persist locally & notify LedgerCard once hydrated
+  useEffect(() => {
+    if (hydratedVaultKeyRef.current !== storageKey) return;
     localStorage.setItem(storageKey, JSON.stringify(entries));
     localStorage.setItem(`quantum_investments_${uid}`, JSON.stringify(entries));
     window.dispatchEvent(new CustomEvent('quantum_investments_updated', { detail: entries }));
@@ -154,7 +236,30 @@ export function Vault() {
       date: dateStr,
     };
 
-    setEntries(prev => [newEntry, ...prev]);
+    setEntries(prev => {
+      const next = [newEntry, ...prev];
+      persistVaultToProfile(next);
+      return next;
+    });
+
+    // Persist investments/assets to Supabase `investments` table cleanly
+    if ((mType === 'investment' || mType === 'asset') && supabase) {
+      void (async () => {
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          if (session?.user) {
+            await supabase.from('investments').insert({
+              user_id: session.user.id,
+              description: newEntry.title,
+              amount: newEntry.amount,
+              created_at: new Date().toISOString(),
+            });
+          }
+        } catch (err) {
+          console.warn('[Vault] investments insert warning:', err);
+        }
+      })();
+    }
 
     // Auto-sync Finance habits & milestones
     const res = syncHabitFromExternal(uid, /ledger|cashflow|wealth|finance|audit|invest/i, dateStr, 'Finance');
@@ -178,7 +283,27 @@ export function Vault() {
 
   const handleDeleteEntry = (id: string) => {
     audio.playClick();
-    setEntries(prev => prev.filter(e => e.id !== id));
+    setEntries(prev => {
+      const targetEntry = prev.find(e => e.id === id);
+      const next = prev.filter(e => e.id !== id);
+      persistVaultToProfile(next);
+
+      if (supabase && targetEntry) {
+        void (async () => {
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.user) {
+              if (id.startsWith('db-')) {
+                await supabase.from('investments').delete().eq('id', id.slice(3)).eq('user_id', session.user.id);
+              } else if (targetEntry.type === 'investment' || targetEntry.type === 'asset') {
+                await supabase.from('investments').delete().eq('user_id', session.user.id).eq('description', targetEntry.title).eq('amount', targetEntry.amount);
+              }
+            }
+          } catch {}
+        })();
+      }
+      return next;
+    });
     toast.success('Entry removed');
   };
 

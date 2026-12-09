@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { QUESTIONS } from '../lib/questions';
-import { format } from 'date-fns';
+import { getLocalDateString } from '../lib/utils';
 
 export interface CategoryStats {
   category: string;
@@ -55,7 +55,7 @@ export function useAnalytics() {
   });
 
   const fetchAnalytics = useCallback(async () => {
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const todayStr = getLocalDateString();
     const categories = ['Logic', 'ABAP', 'Pattern', 'HR'];
 
     try {
@@ -153,7 +153,7 @@ export function useAnalytics() {
           if (durationMatch[1]) sec += parseInt(durationMatch[1], 10) * 60;
         }
 
-        const logDateStr = log.created_at ? log.created_at.slice(0, 10) : '';
+        const logDateStr = log.created_at ? getLocalDateString(new Date(log.created_at)) : '';
         const isToday = logDateStr === todayStr;
 
         if (isFailure) {
@@ -192,7 +192,7 @@ export function useAnalytics() {
           const qObj = QUESTIONS.find(q => q.id === qId);
           if (qObj) {
             const cat = qObj.category || 'Logic';
-            const subDate = sub.last_solved_at ? sub.last_solved_at.slice(0, 10) : '';
+            const subDate = sub.last_solved_at ? getLocalDateString(new Date(sub.last_solved_at)) : '';
             const isToday = subDate === todayStr;
 
             lifetimeMap[cat].solved += sub.solve_count || 1;

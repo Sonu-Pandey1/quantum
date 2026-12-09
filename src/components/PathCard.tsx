@@ -13,44 +13,9 @@ interface RoadmapPhase {
   type: 'partial' | 'current' | 'locked';
 }
 
-const defaultRoadmap: RoadmapPhase[] = [
-  {
-    id: 1,
-    phase: 'Phase 1',
-    title: 'ABAP Fundamentals',
-    desc: 'Variables, Data Types, Internal Tables, Work Areas',
-    status: '60% Complete',
-    type: 'partial',
-  },
-  {
-    id: 2,
-    phase: 'Phase 2',
-    title: 'Modularization',
-    desc: 'Includes, Function Modules, Subroutines',
-    status: 'CURRENT FOCUS',
-    type: 'current',
-  },
-  {
-    id: 3,
-    phase: 'Phase 3',
-    title: 'Advanced ABAP & RAP',
-    desc: 'OData, CDS Views, RAP Business Objects',
-    status: 'LOCKED',
-    type: 'locked',
-  },
-  {
-    id: 4,
-    phase: 'Phase 4',
-    title: 'SAP UI5 & Fiori Mastery',
-    desc: 'Frontend Framework Integration',
-    status: 'LOCKED',
-    type: 'locked',
-  }
-];
-
 export function PathCard({ onNavigateToLogic }: { onNavigateToLogic?: () => void }) {
   const [solvedCount, setSolvedCount] = useState(0);
-  const [sapTarget, setSapTarget] = useState('SAP JOB IN 90 DAYS');
+  const [sapTarget, setSapTarget] = useState('');
   const [roadmap, setRoadmap] = useState<RoadmapPhase[]>([]);
 
   useEffect(() => {
@@ -93,19 +58,19 @@ export function PathCard({ onNavigateToLogic }: { onNavigateToLogic?: () => void
             try { return JSON.parse(globalR); } catch(e) { console.error("Global Roadmap parse error", e); }
           }
         }
-        return defaultRoadmap;
+        return [];
       });
       
-      // If sapTarget is default, try localStorage
+      // Load custom user target if configured
       setSapTarget((prev) => {
-        if (prev !== 'SAP JOB IN 90 DAYS') return prev;
+        if (prev) return prev;
         const savedSap = localStorage.getItem(`quantum_sap_target_${uid}`);
         if (savedSap) return savedSap.toUpperCase();
         if (uid === 'default') {
           const globalSaved = localStorage.getItem('quantum_sap_target');
           if (globalSaved) return globalSaved.toUpperCase();
         }
-        return prev;
+        return '';
       });
 
       if (uid !== 'default' && supabase) {
@@ -145,13 +110,18 @@ export function PathCard({ onNavigateToLogic }: { onNavigateToLogic?: () => void
             </div>
             <div>
               <h2 className="text-base font-bold text-textMain uppercase tracking-tight">The Path</h2>
-              <p className="text-[10px] text-purple-400 font-bold uppercase tracking-wider mt-0.5">{sapTarget}</p>
+              <p className="text-[10px] text-purple-400 font-bold uppercase tracking-wider mt-0.5">{sapTarget || 'CUSTOM ROADMAP PATH'}</p>
             </div>
           </div>
 
           {/* Timeline List Scrollable Container */}
           <div className="flex-1 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-surfaceHighlight scrollbar-track-transparent space-y-4 min-h-[220px]">
-            {roadmap.map((item, idx) => {
+            {roadmap.length === 0 ? (
+              <div className="h-full min-h-[180px] flex items-center justify-center rounded-xl border border-dashed border-border p-6 text-center text-xs text-textMuted">
+                No roadmap milestones configured yet. Add your personal career/skill milestones in Control Room or Targets Hub.
+              </div>
+            ) : (
+            roadmap.map((item, idx) => {
               const isLast = idx === roadmap.length - 1;
               
               return (
@@ -186,7 +156,7 @@ export function PathCard({ onNavigateToLogic }: { onNavigateToLogic?: () => void
                   </div>
                 </div>
               );
-            })}
+            }))}
           </div>
         </div>
 
@@ -230,7 +200,7 @@ export function PathCard({ onNavigateToLogic }: { onNavigateToLogic?: () => void
 
               <div className="bg-primary/10 border border-primary/20 rounded-xl p-3 flex items-center justify-center shadow-inner">
                 <Flag size={14} className="text-primary mr-2" />
-                <span className="text-[9px] font-black text-primary tracking-widest uppercase">Target: {sapTarget}</span>
+                <span className="text-[9px] font-black text-primary tracking-widest uppercase">Target: {sapTarget || 'Not configured'}</span>
               </div>
             </div>
           </div>

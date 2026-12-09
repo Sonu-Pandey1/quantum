@@ -82,10 +82,7 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
             const globalHabits = localStorage.getItem('quantum_habits_default') || localStorage.getItem('quantum_habits');
             if (globalHabits && globalHabits !== "undefined") setHabits(JSON.parse(globalHabits));
             else {
-              setHabits([
-                { id: 1, title: '5KM Mission', icon: 'Footprints' },
-                { id: 2, title: '100 Pushups', icon: 'Dumbbell' }
-              ]);
+              setHabits([]);
             }
           } else {
             setHabits([]);
@@ -242,6 +239,11 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
         {/* Daily Protocols (Checkboxes) */}
         <div>
           <h4 className="text-sm font-semibold text-textMain mb-3 uppercase tracking-wider">Daily Output</h4>
+          {habits.length === 0 ? (
+            <div className="p-4 rounded-xl border border-dashed border-border text-center text-xs text-textMuted">
+              No health habits configured yet. Add protocols in The Health Lab or Control Room.
+            </div>
+          ) : (
           <div className="grid grid-cols-2 gap-3">
             {habits.map((habit) => {
               const isDone = completedHabits.includes(habit.id);
@@ -263,6 +265,7 @@ export function VitalityCard({ onClick }: { onClick?: () => void }) {
               );
             })}
           </div>
+          )}
         </div>
 
         {/* Pain Index Slider */}

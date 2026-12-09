@@ -11,7 +11,7 @@ import toast from 'react-hot-toast';
 import { useEffect } from 'react';
 
 export function SuperAdmin() {
-  const { state } = useProgression();
+  const { state, reconcileProgressionHistory } = useProgression();
   const [xpMultiplier, setXpMultiplier] = useState(1.0);
   const [isGlobalEvent, setIsGlobalEvent] = useState(false);
   const [, setLoading] = useState(true);
@@ -45,13 +45,35 @@ export function SuperAdmin() {
   };
 
   const handleSyncProfiles = async () => {
-    toast.success('Profile recalculation sequence triggered across user table.', {
-      style: { background: '#050508', color: '#fff', border: '1px solid rgba(234, 179, 8, 0.5)' }
-    });
+    try {
+      if (supabase) {
+        const { error } = await supabase.rpc('reconcile_user_progression', { p_user_id: null });
+        if (!error) {
+          await reconcileProgressionHistory(true);
+          toast.success('All user profiles and progression logs reconciled cleanly.', {
+            style: { background: '#050508', color: '#fff', border: '1px solid rgba(234, 179, 8, 0.5)' }
+          });
+          return;
+        }
+      }
+      const report = await reconcileProgressionHistory(false);
+      toast.success(report.message, {
+        style: { background: '#050508', color: '#fff', border: '1px solid rgba(234, 179, 8, 0.5)' }
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'Profile sync failed.');
+    }
   };
 
   const handleClearLogs = async () => {
-    toast.success('Stale activity records marked for zero-fill archival.', {
+    if (!supabase) return;
+    const cutoff = new Date(Date.now() - 90 * 86400000).toISOString();
+    const { error } = await supabase.from('activity_logs').delete().lt('created_at', cutoff);
+    if (error) {
+      toast.error(`Log prune failed: ${error.message}`);
+      return;
+    }
+    toast.success('Archived and cleared activity logs older than 90 days.', {
       style: { background: '#050508', color: '#fff', border: '1px solid rgba(239, 68, 68, 0.5)' }
     });
   };

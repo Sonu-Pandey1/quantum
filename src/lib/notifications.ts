@@ -81,7 +81,14 @@ class NotificationService {
         ...history.slice(0, 29), // keep latest 30
       ];
       localStorage.setItem(this.HISTORY_KEY, JSON.stringify(updated));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('quantum_notification_added', { detail: updated[0] }));
+      }
     } catch {}
+  }
+
+  public recordEvent(title: string, body: string, tag?: string): void {
+    this.saveToHistory(title, body, tag);
   }
 
   send(

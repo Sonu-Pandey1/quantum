@@ -127,6 +127,10 @@ class OfflineSyncManager {
           console.warn(`[OfflineSync] Mutation failed for ${item.table}:`, error.message);
           if (item.retries < 5) {
             remainingQueue.push({ ...item, retries: item.retries + 1 });
+          } else {
+            import('./notifications').then(({ notifier }) => {
+              notifier.recordEvent('Sync Dropped', `Failed syncing ${item.table} after 5 attempts: ${error.message}`, 'sync-error');
+            }).catch(() => {});
           }
         } else {
           successfulCount++;
@@ -135,6 +139,10 @@ class OfflineSyncManager {
         console.warn(`[OfflineSync] Network error syncing ${item.table}:`, err);
         if (item.retries < 5) {
           remainingQueue.push({ ...item, retries: item.retries + 1 });
+        } else {
+          import('./notifications').then(({ notifier }) => {
+            notifier.recordEvent('Sync Network Error', `Could not reach server for ${item.table} after 5 retries.`, 'sync-error');
+          }).catch(() => {});
         }
       }
     }

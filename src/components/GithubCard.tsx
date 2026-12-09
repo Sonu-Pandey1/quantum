@@ -1,7 +1,25 @@
 import { GitCommit } from 'lucide-react';
+import { useProgression } from '../hooks/useProgression';
+import { dedupeExecutionLogs, getLocalDateString, readLocalActivityLogs } from '../lib/utils';
 
 export function GithubCard() {
-  // Generate random mock commit data
+  const { state } = useProgression();
+  const executionLogs = dedupeExecutionLogs(state.settings?.execution_logs || []);
+  const localLogs = readLocalActivityLogs(state.displayName || 'default');
+
+  const dailyCounts: Record<string, number> = {};
+  for (const log of executionLogs) {
+    const d = log.date || (log.ended_at ? getLocalDateString(new Date(log.ended_at)) : '');
+    if (d) dailyCounts[d] = (dailyCounts[d] || 0) + 1;
+  }
+  for (const act of localLogs) {
+    if (Number(act.xp_earned) > 0 && act.created_at) {
+      const d = getLocalDateString(new Date(act.created_at));
+      dailyCounts[d] = (dailyCounts[d] || 0) + 1;
+    }
+  }
+
+  // Real activity matrix computed from actual user sessions (0 intensity when empty)
   const generateCommits = () => {
     const cols = 20;
     const rows = 7;
@@ -9,9 +27,11 @@ export function GithubCard() {
     for (let c = 0; c < cols; c++) {
       const col = [];
       for (let r = 0; r < rows; r++) {
-        // Higher probability of commits on weekdays
-        const isWeekend = r === 0 || r === 6;
-        const commitIntensity = isWeekend ? Math.random() * 0.4 : Math.random();
+        const dayOffset = ((cols - 1 - c) * rows) + (rows - 1 - r);
+        const targetDate = new Date();
+        targetDate.setDate(targetDate.getDate() - dayOffset);
+        const key = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
+        const commitIntensity = Math.min(1, (dailyCounts[key] || 0) / 4);
         col.push(commitIntensity);
       }
       grid.push(col);

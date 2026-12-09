@@ -1,37 +1,37 @@
 import { useState, useEffect, useRef, createContext, useContext, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import { format } from 'date-fns';
+import { format, parseISO, differenceInCalendarDays } from 'date-fns';
 import confetti from 'canvas-confetti';
 import toast from 'react-hot-toast';
 import { audio } from '../lib/audio';
+import { notifier } from '../lib/notifications';
 import { syncQueue } from '../lib/syncQueue';
 import {
   dedupeExecutionLogs,
   normalizeExecutionTaskId,
   appendLocalActivityLog,
+  getLocalDateString,
 } from '../lib/utils';
+import {
+  ASCENSION_RANKS,
+  xpForLevel,
+  rawLevelFromXp,
+  calculateLevel,
+  getRankForLevel,
+  getLevelProgress,
+} from '../lib/progression';
 
 export type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind';
 
-function rawLevel(xp: number): number {
-  if (xp <= 0) return 1;
-  return Math.floor(Math.pow(xp / 100, 1 / 1.5)) + 1;
-}
-export function calculateLevel(xp: number, baselineOffset: number = 0): number {
-  const rLvl = rawLevel(xp);
-  if (baselineOffset >= 0) {
-    return rLvl + baselineOffset;
-  } else {
-    // Proportional scaling for negative baseline offset.
-    // Gaining 100 raw levels reaches display level 0, then progresses normally.
-    if (rLvl <= 100) {
-      return baselineOffset + Math.floor((rLvl - 1) * (-baselineOffset / 99));
-    } else {
-      return rLvl - 100;
-    }
-  }
-}
+export {
+  ASCENSION_RANKS,
+  xpForLevel,
+  rawLevelFromXp,
+  calculateLevel,
+  getRankForLevel,
+  getLevelProgress,
+};
 // ── Badge definitions — auto-awarded when totalXp / totalLevel hits threshold ─
 export interface Badge {
   id: string;
@@ -191,6 +191,14 @@ export interface XpBreakdown {
   total: number;
 }
 
+export interface ReconciliationReport {
+  auditedCount: number;
+  repairedLogs: number;
+  recoveredXp: number;
+  totalXp: number;
+  message: string;
+}
+
 interface ProgressionContextType {
   state: ProgressionState;
   addXp: (pillar: Pillar, actionType: string, baseAmount: number) => Promise<number>;
@@ -208,16 +216,13 @@ interface ProgressionContextType {
   claimTimetableTaskXp: (taskId: string, pillar: Pillar, label: string, baseAmount: number, claimDate?: string) => Promise<{ awarded: boolean; xpEarned: number; breakdown: XpBreakdown }>;
   refuelStreakShield: (costXp?: number) => Promise<boolean>;
   deductXp: (target: Pillar | Partial<Record<Pillar, number>>, reason: string, amount?: number) => Promise<number>;
+  reconcileProgressionHistory: (silent?: boolean) => Promise<ReconciliationReport>;
 }
 
 const ProgressionContext = createContext<ProgressionContextType | null>(null);
 
-function getRank(totalLevel: number): string {
-  if (totalLevel < 5) return 'Initiate';
-  if (totalLevel < 15) return 'Specialist';
-  if (totalLevel < 30) return 'Commander';
-  if (totalLevel < 50) return 'Elite Vanguard';
-  return 'Grandmaster';
+export function getRank(totalLevel: number): string {
+  return getRankForLevel(totalLevel);
 }
 
 const EMPTY_PILLAR_XP: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0 };
@@ -287,6 +292,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
   const timetableXpClaimsRef = useRef<Record<string, string[]>>({});
   const settingsRef = useRef<any>({});
   const pendingLogWriteRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingXpWriteRef = useRef<Promise<void>>(Promise.resolve());
+
+  const runXpWriteSerialized = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const task = pendingXpWriteRef.current.then(fn, fn);
+    pendingXpWriteRef.current = task.then(() => undefined, () => undefined);
+    return task;
+  }, []);
 
   useEffect(() => { pillarXpRef.current = pillarXp; }, [pillarXp]);
   useEffect(() => { totalXpRef.current = totalXp; }, [totalXp]);
@@ -485,6 +497,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
             );
           }
+          const badgeNames = newBadgeIds
+            .map(id => BADGES.find(b => b.id === id)?.name || id)
+            .slice(0, 3)
+            .join(', ');
+          const extraCount = newBadgeIds.length > 3 ? ` +${newBadgeIds.length - 3} more` : '';
+          toast.success(`🏆 ${newBadgeIds.length} Badge(s) Unlocked: ${badgeNames}${extraCount}`, { duration: 5000 });
+          notifier.recordEvent('Badges Unlocked', `${badgeNames}${extraCount}`, 'badge-unlock');
         }
 
         setEarnedBadgeIds(badgeIds);
@@ -500,12 +519,44 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         buffsRef.current = localBuffs.filter((b: Buff) => b.expiresAt > Date.now());
 
         // ── Inactivity & Stagnation Entropy Check ────────────────────────────
-        // If user missed consecutive days exceeding shields, decay XP across pillars to eliminate zero-day immunity
-        const todayStr = format(new Date(), 'yyyy-MM-dd');
-        if (dbLastAct && dbLastAct !== todayStr) {
-          const diffDays = Math.round(
-            (new Date(todayStr).getTime() - new Date(dbLastAct).getTime()) / 86400000
-          );
+        // Use the most recent valid activity date across streak qualifications, general XP tasks, execution logs,
+        // AND remote activity_logs so active users across any device are NEVER falsely penalized.
+        const todayStr = getLocalDateString();
+        const candidateDates: string[] = [];
+        if (dbLastAct && /^\d{4}-\d{2}-\d{2}$/.test(dbLastAct)) candidateDates.push(dbLastAct);
+        if (dbSettings?.lastXpActivityDate && /^\d{4}-\d{2}-\d{2}$/.test(dbSettings.lastXpActivityDate)) {
+          candidateDates.push(dbSettings.lastXpActivityDate);
+        }
+        if (Array.isArray(dbSettings?.execution_logs)) {
+          for (const entry of dbSettings.execution_logs) {
+            if (entry && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || ''))) {
+              if ((Number(entry.xp_earned) || 0) > 0 || entry.status === 'completed') {
+                candidateDates.push(String(entry.date));
+              }
+            }
+          }
+        }
+        if (supabase && user.id) {
+          try {
+            const { data: latestActRow } = await supabase
+              .from('activity_logs')
+              .select('created_at')
+              .eq('user_id', user.id)
+              .gt('xp_earned', 0)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (latestActRow?.created_at) {
+              const latestActDate = getLocalDateString(new Date(latestActRow.created_at));
+              if (/^\d{4}-\d{2}-\d{2}$/.test(latestActDate)) candidateDates.push(latestActDate);
+            }
+          } catch {}
+        }
+        candidateDates.sort();
+        const effectiveLastAct = candidateDates.length > 0 ? candidateDates[candidateDates.length - 1] : null;
+
+        if (effectiveLastAct && effectiveLastAct < todayStr) {
+          const diffDays = differenceInCalendarDays(parseISO(todayStr), parseISO(effectiveLastAct));
           if (diffDays >= 2) {
             const lastDecayDate = dbSettings?.lastDecayDate;
             if (lastDecayDate !== todayStr) {
@@ -513,7 +564,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                 ? Number(dbSettings.streakShields)
                 : Math.min(3, Math.floor(dbStreak / 7));
               const missedDays = diffDays - 1;
-              
+
               if (missedDays > currentShields) {
                 const unshieldedDays = missedDays - currentShields;
                 // Decay 25 XP per pillar per unshielded day, capped at 100 XP max per pillar
@@ -527,45 +578,116 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                   decayedPillars[p] = nextVal;
                 });
 
-                const newTotal = Math.max(0, dbTotalXp - decayTotal);
-                const updatedSettingsWithDecay = {
-                  ...dbSettings,
-                  streakShields: 0,
-                  lastDecayDate: todayStr,
-                  activeSlumpNotice: {
-                    missedDays,
-                    unshieldedDays,
-                    decayPerPillar,
-                    totalDecayed: decayTotal,
-                    date: todayStr,
-                  }
-                };
+                if (decayTotal > 0) {
+                  const newTotal = Math.max(0, dbTotalXp - decayTotal);
+                  const updatedSettingsWithDecay = {
+                    ...dbSettings,
+                    streakShields: 0,
+                    lastDecayDate: todayStr,
+                    activeSlumpNotice: {
+                      missedDays,
+                      unshieldedDays,
+                      decayPerPillar,
+                      totalDecayed: decayTotal,
+                      date: todayStr,
+                    }
+                  };
 
-                setPillarXp(decayedPillars);
-                setTotalXp(newTotal);
-                setStreakCount(0);
-                setSettings(updatedSettingsWithDecay);
+                  setPillarXp(decayedPillars);
+                  setTotalXp(newTotal);
+                  setStreakCount(0);
+                  setSettings(updatedSettingsWithDecay);
 
-                pillarXpRef.current = decayedPillars;
-                totalXpRef.current = newTotal;
-                streakCountRef.current = 0;
-                settingsRef.current = updatedSettingsWithDecay;
+                  pillarXpRef.current = decayedPillars;
+                  totalXpRef.current = newTotal;
+                  streakCountRef.current = 0;
+                  settingsRef.current = updatedSettingsWithDecay;
 
-                if (supabase && user.id) {
-                  supabase.from('profiles').update({
-                    total_xp: newTotal,
-                    pillar_xp: decayedPillars,
-                    streak_count: 0,
-                    settings: updatedSettingsWithDecay
-                  }).eq('id', user.id).then();
-                }
+                  try {
+                    const progSnap = JSON.stringify({
+                      totalXp: newTotal,
+                      pillarXp: decayedPillars,
+                      streakCount: 0,
+                      lastActivityDate: dbLastAct,
+                    });
+                    localStorage.setItem(`quantum_progression_${user.id}`, progSnap);
+                    localStorage.setItem('quantum_progression_default', progSnap);
+                    localStorage.setItem(`quantum_profile_settings_${user.id}`, JSON.stringify(updatedSettingsWithDecay));
+                  } catch {}
 
-                import('react-hot-toast').then(({ default: toast }) => {
-                  toast.error(`⚠️ Stagnation Decay: ${unshieldedDays} unshielded zero-day(s). -${decayPerPillar} XP applied across pillars. Complete a 10-min Bare Minimum Floor to halt decay!`, {
-                    duration: 7000,
-                    icon: '🚨'
+                  const decayActionLabel = `XP Deduction: Stagnation Decay (${unshieldedDays} unshielded day(s)) (-${decayTotal} XP | Bal: ${newTotal})`;
+                  const decayTs = new Date().toISOString();
+                  appendLocalActivityLog(user.id, {
+                    id: `decay-${todayStr}-${Date.now()}`,
+                    action_type: decayActionLabel,
+                    xp_earned: -decayTotal,
+                    pillar: 'Mind',
+                    created_at: decayTs,
                   });
-                }).catch(() => {});
+
+                  if (supabase && user.id) {
+                    const { error: decayProfErr } = await supabase.from('profiles').update({
+                      total_xp: newTotal,
+                      pillar_xp: decayedPillars,
+                      streak_count: 0,
+                      settings: updatedSettingsWithDecay
+                    }).eq('id', user.id);
+
+                    if (decayProfErr) {
+                      syncQueue.enqueue({
+                        table: 'profiles',
+                        action: 'update',
+                        payload: {
+                          total_xp: newTotal,
+                          pillar_xp: decayedPillars,
+                          streak_count: 0,
+                          settings: updatedSettingsWithDecay,
+                        },
+                        matchKey: 'id',
+                        matchValue: user.id,
+                      });
+                    }
+
+                    const { error: decayLogErr } = await supabase.from('activity_logs').insert({
+                      user_id: user.id,
+                      action_type: decayActionLabel,
+                      pillar: 'Mind',
+                      xp_earned: -decayTotal,
+                      created_at: decayTs,
+                    });
+
+                    if (decayLogErr) {
+                      syncQueue.enqueue({
+                        table: 'activity_logs',
+                        action: 'insert',
+                        payload: {
+                          user_id: user.id,
+                          action_type: decayActionLabel,
+                          pillar: 'Mind',
+                          xp_earned: -decayTotal,
+                          created_at: decayTs,
+                        },
+                      });
+                    }
+                  }
+
+                  const beforeDecayLvl = calculateLevel(dbTotalXp, dbBaselineLevel);
+                  const afterDecayLvl = calculateLevel(newTotal, dbBaselineLevel);
+                  const lvlDropSuffix = afterDecayLvl < beforeDecayLvl ? ` (Lvl ${beforeDecayLvl} → Lvl ${afterDecayLvl})` : '';
+
+                  notifier.recordEvent(
+                    'Stagnation Decay Applied',
+                    `${unshieldedDays} unshielded zero-day(s): -${decayTotal} XP${lvlDropSuffix}. Balance: ${newTotal} XP`,
+                    'xp-decay'
+                  );
+
+                  import('react-hot-toast').then(({ default: toast }) => {
+                    toast.error(`⚠️ Stagnation Decay: ${unshieldedDays} unshielded zero-day(s). -${decayTotal} XP logged${lvlDropSuffix}.`, {
+                      duration: 7000,
+                      icon: '🚨'
+                    });
+                  }).catch(() => {});
+                }
               }
             }
           }
@@ -579,162 +701,194 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true; };
   }, []);
 
-  // ── addXp: reads refs, writes to DB & Local (Original base XP only; streak qualified separately at 50%+ daily focus) ─
-  const addXp = useCallback(async (pillar: Pillar, actionType: string, baseAmount: number): Promise<number> => {
-    let userId = userIdRef.current;
-    if (!userId && supabase) {
-      const user = await getSessionUser();
-      if (user) {
-        userId = user.id;
-        userIdRef.current = userId;
+  // ── addXp: serialized queue prevents race overwrites; always writes audit logs & offline sync queue ─
+  const addXp = useCallback((pillar: Pillar, actionType: string, baseAmount: number): Promise<number> => {
+    return runXpWriteSerialized(async () => {
+      let userId = userIdRef.current;
+      if (!userId && supabase) {
+        const user = await getSessionUser();
+        if (user) {
+          userId = user.id;
+          userIdRef.current = userId;
+        }
       }
-    }
-    const activeUid = userId || 'default';
-    const today = format(new Date(), 'yyyy-MM-dd');
+      const activeUid = userId || 'default';
+      const today = getLocalDateString();
+      const nowIso = new Date().toISOString();
 
-    // Store previous values for rollback
-    const prevPillarXp = { ...pillarXpRef.current };
-    const prevTotalXp = totalXpRef.current;
-    const currentStreak = streakCountRef.current;
+      const currentStreak = streakCountRef.current;
+      const currentPillarXp = { ...pillarXpRef.current };
+      const currentTotalXp = totalXpRef.current;
 
-    const rollback = () => {
-      setPillarXp(prevPillarXp);
-      setTotalXp(prevTotalXp);
-      pillarXpRef.current = prevPillarXp;
-      totalXpRef.current = prevTotalXp;
-    };
+      // ── Multipliers: Only Original Base XP (no streak multiplier); Weekend 2x passed via claimTimetableTaskXp ─
+      let finalMultiplier = 1.0;
 
-    const currentPillarXp = { ...pillarXpRef.current };
-    const currentTotalXp = totalXpRef.current;
+      const activeBuffs = buffsRef.current.filter(b => b.expiresAt > Date.now() && (b.type === pillar || b.type === 'Global'));
+      activeBuffs.forEach(b => { finalMultiplier *= b.multiplier; });
 
-    // ── Multipliers: Only Original Base XP (no streak multiplier); Weekend 2x passed via claimTimetableTaskXp ─
-    let finalMultiplier = 1.0;
+      const rawAmount = Math.round(baseAmount * finalMultiplier);
+      const finalAmount = Math.max(baseAmount, rawAmount);
 
-    const activeBuffs = buffsRef.current.filter(b => b.expiresAt > Date.now() && (b.type === pillar || b.type === 'Global'));
-    activeBuffs.forEach(b => { finalMultiplier *= b.multiplier; });
+      const newPillarXp = (currentPillarXp[pillar] || 0) + finalAmount;
+      const newTotalXp = currentTotalXp + finalAmount;
+      const updatedPillarXp: Record<Pillar, number> = { ...currentPillarXp, [pillar]: newPillarXp };
 
-    const rawAmount = Math.round(baseAmount * finalMultiplier);
-    const finalAmount = Math.max(baseAmount, rawAmount);
+      // Level-up detection (before updating state)
+      const oldTotalLevel = calculateLevel(currentTotalXp, baselineLevelRef.current);
+      const newTotalLevel = calculateLevel(newTotalXp, baselineLevelRef.current);
+      const oldPillarLevel = calculateLevel(currentPillarXp[pillar] || 0, baselineLevelRef.current);
+      const newPillarLevel = calculateLevel(newPillarXp, baselineLevelRef.current);
 
-    const newPillarXp = (currentPillarXp[pillar] || 0) + finalAmount;
-    const newTotalXp = currentTotalXp + finalAmount;
-    const updatedPillarXp: Record<Pillar, number> = { ...currentPillarXp, [pillar]: newPillarXp };
+      if (newTotalLevel > oldTotalLevel) {
+        confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
+        const achievedRank = getRankForLevel(newTotalLevel);
+        setLevelUpData({ pillar: 'Global', newLevel: newTotalLevel, newRank: achievedRank });
+        setShowLevelUp(true);
+        notifier.recordEvent('Level Up!', `Global Level ${oldTotalLevel} → ${newTotalLevel} (${achievedRank}) via ${actionType}`, 'level-up');
+        if (newPillarLevel > oldPillarLevel) {
+          toast.success(`${pillar} Pillar: Level ${newPillarLevel}`, { icon: '✨', duration: 3500 });
+          notifier.recordEvent('Pillar Level Up', `${pillar} Level ${oldPillarLevel} → ${newPillarLevel}`, 'pillar-level-up');
+        }
+      } else if (newPillarLevel > oldPillarLevel) {
+        confetti({ particleCount: 100, spread: 60, origin: { y: 0.6 } });
+        setLevelUpData({ pillar, newLevel: newPillarLevel });
+        setShowLevelUp(true);
+        notifier.recordEvent('Pillar Level Up', `${pillar} Level ${oldPillarLevel} → ${newPillarLevel}`, 'pillar-level-up');
+      }
 
-    // Level-up detection (before updating state)
-    const oldTotalLevel = calculateLevel(currentTotalXp, baselineLevelRef.current);
-    const newTotalLevel = calculateLevel(newTotalXp, baselineLevelRef.current);
-    const oldPillarLevel = calculateLevel(currentPillarXp[pillar] || 0, baselineLevelRef.current);
-    const newPillarLevel = calculateLevel(newPillarXp, baselineLevelRef.current);
+      // ── Badge auto-award (Deduplicated Single-Claim) ───────────────────────────
+      const badgeOpts = {
+        totalXp: currentTotalXp,
+        newTotalXp,
+        oldLevel: oldTotalLevel,
+        newLevel: newTotalLevel,
+        streak: currentStreak,
+        actionType,
+      };
+      const currentEarnedBadges = earnedBadgeIdsRef.current || [];
+      const newlyEarned = BADGES.filter(b => !currentEarnedBadges.includes(b.id) && checkBadgeTriggers(b.id, badgeOpts));
 
-    if (newTotalLevel > oldTotalLevel) {
-      confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
-      setLevelUpData({ pillar: 'Global', newLevel: newTotalLevel, newRank: getRank(newTotalLevel) });
-      setShowLevelUp(true);
-    } else if (newPillarLevel > oldPillarLevel) {
-      confetti({ particleCount: 100, spread: 60, origin: { y: 0.6 } });
-      setLevelUpData({ pillar, newLevel: newPillarLevel });
-      setShowLevelUp(true);
-    }
+      if (newlyEarned.length > 0) {
+        newlyEarned.forEach(b => {
+          toast.success(`${b.icon} Badge Unlocked: ${b.name}!`, { duration: 5000 });
+          notifier.recordEvent('Badge Unlocked', `${b.icon} ${b.name}: ${b.desc}`, 'badge-unlock');
+        });
+        const newIds = Array.from(new Set([...currentEarnedBadges, ...newlyEarned.map(b => b.id)]));
+        setEarnedBadgeIds(newIds);
+        earnedBadgeIdsRef.current = newIds;
+        localStorage.setItem(`quantum_badges_${activeUid}`, JSON.stringify(newIds));
 
-    // ── Badge auto-award (Deduplicated Single-Claim) ───────────────────────────
-    const badgeOpts = {
-      totalXp: currentTotalXp,
-      newTotalXp,
-      oldLevel: oldTotalLevel,
-      newLevel: newTotalLevel,
-      streak: currentStreak,
-      actionType,
-    };
-    const currentEarnedBadges = earnedBadgeIdsRef.current || [];
-    const newlyEarned = BADGES.filter(b => !currentEarnedBadges.includes(b.id) && checkBadgeTriggers(b.id, badgeOpts));
-    
-    if (newlyEarned.length > 0) {
-      newlyEarned.forEach(b => {
-        toast.success(`${b.icon} Badge Unlocked: ${b.name}!`, { duration: 5000 });
+        if (supabase && userId) {
+          void supabase.from('user_earned_badges')
+            .upsert(
+              newlyEarned.map(b => ({ user_id: userId, badge_id: b.id, earned_at: nowIso })),
+              { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
+            );
+        }
+      }
+
+      // Optimistic UI update + sync refs
+      setPillarXp(updatedPillarXp);
+      setTotalXp(newTotalXp);
+      pillarXpRef.current = updatedPillarXp;
+      totalXpRef.current = newTotalXp;
+
+      const needsXpActivityDateUpdate = settingsRef.current?.lastXpActivityDate !== today;
+      const nextSettings = needsXpActivityDateUpdate
+        ? { ...(settingsRef.current || {}), lastXpActivityDate: today }
+        : settingsRef.current;
+
+      if (needsXpActivityDateUpdate) {
+        setSettings(nextSettings);
+        settingsRef.current = nextSettings;
+        try {
+          localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(nextSettings));
+        } catch {}
+      }
+
+      try {
+        const progPayload = JSON.stringify({
+          totalXp: newTotalXp,
+          pillarXp: updatedPillarXp,
+          streakCount: currentStreak,
+          lastActivityDate: lastActivityRef.current,
+        });
+        localStorage.setItem(`quantum_progression_${activeUid}`, progPayload);
+        localStorage.setItem('quantum_progression_default', progPayload);
+      } catch {}
+
+      appendLocalActivityLog(activeUid, {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        action_type: actionType,
+        xp_earned: finalAmount,
+        pillar,
+        created_at: nowIso,
       });
-      const newIds = Array.from(new Set([...currentEarnedBadges, ...newlyEarned.map(b => b.id)]));
-      setEarnedBadgeIds(newIds);
-      earnedBadgeIdsRef.current = newIds;
-      localStorage.setItem(`quantum_badges_${activeUid}`, JSON.stringify(newIds));
 
       if (supabase && userId) {
-        void supabase.from('user_earned_badges')
-          .upsert(
-            newlyEarned.map(b => ({ user_id: userId, badge_id: b.id, earned_at: new Date().toISOString() })),
-            { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
-          );
-      }
-    }
+        const profilePatch: Record<string, any> = {
+          total_xp: newTotalXp,
+          pillar_xp: updatedPillarXp,
+        };
+        if (needsXpActivityDateUpdate) {
+          profilePatch.settings = nextSettings;
+        }
 
-    // Optimistic UI update + sync refs
-    setPillarXp(updatedPillarXp);
-    setTotalXp(newTotalXp);
-    pillarXpRef.current = updatedPillarXp;
-    totalXpRef.current = newTotalXp;
-
-    try {
-      localStorage.setItem(`quantum_progression_${activeUid}`, JSON.stringify({
-        totalXp: newTotalXp,
-        pillarXp: updatedPillarXp,
-        streakCount: currentStreak,
-        lastActivityDate: lastActivityRef.current,
-      }));
-    } catch {}
-
-    appendLocalActivityLog(activeUid, {
-      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      action_type: actionType,
-      xp_earned: finalAmount,
-      pillar,
-      created_at: new Date().toISOString(),
-    });
-
-    if (supabase && userId) {
-      void (async () => {
-        const { error } = await supabase
+        const { error: profErr } = await supabase
           .from('profiles')
-          .update({
-            total_xp: newTotalXp,
-            pillar_xp: updatedPillarXp,
-          })
+          .update(profilePatch)
           .eq('id', userId);
 
-        if (error) {
-          console.warn('[addXp] profile update failed:', error.message);
-          rollback();
+        if (profErr) {
+          console.warn('[addXp] profile update failed, queued for retry:', profErr.message);
+          syncQueue.enqueue({
+            table: 'profiles',
+            action: 'update',
+            payload: profilePatch,
+            matchKey: 'id',
+            matchValue: userId,
+          });
+          notifier.recordEvent('Cloud Sync Delayed', `Saved +${finalAmount} XP locally; queued retry (${profErr.message})`, 'sync-retry');
         }
-      })();
 
-      supabase
-        .from('activity_logs')
-        .insert({
+        const logPayload = {
           user_id: userId,
           action_type: actionType,
           pillar,
           xp_earned: finalAmount,
-          created_at: new Date().toISOString(),
-        })
-        .then(({ error }) => {
-          if (error) console.warn('[addXp] activity_logs insert failed:', error.message);
-        });
+          created_at: nowIso,
+        };
+        const { error: logErr } = await supabase
+          .from('activity_logs')
+          .insert(logPayload);
 
-      supabase
-        .rpc('increment_daily_activity', {
+        if (logErr) {
+          console.warn('[addXp] activity_logs insert failed, queued for retry:', logErr.message);
+          syncQueue.enqueue({
+            table: 'activity_logs',
+            action: 'insert',
+            payload: logPayload,
+          });
+          notifier.recordEvent('Activity Log Queued', `Activity log for "${actionType}" queued for offline retry.`, 'sync-retry');
+        }
+
+        const { error: dailyErr } = await supabase.rpc('increment_daily_activity', {
           p_user_id: userId,
           p_date: today,
           p_amount: finalAmount,
-        })
-        .then(({ error }) => {
-          if (error) console.warn('[addXp] increment_daily_activity failed:', error.message);
         });
-    }
+        if (dailyErr) {
+          console.warn('[addXp] increment_daily_activity failed:', dailyErr.message);
+        }
+      }
 
-    return finalAmount;
-  }, []);
+      return finalAmount;
+    });
+  }, [runXpWriteSerialized]);
 
   // ── Streak Qualification: Today's streak is ONLY marked when >=50% daily target / Daily Bonus is qualified ─
   const evaluateDailyStreakQualification = useCallback(async (qualified: boolean, dateStr?: string): Promise<void> => {
-    const today = dateStr || format(new Date(), 'yyyy-MM-dd');
+    const today = dateStr || getLocalDateString();
     let userId = userIdRef.current;
     if (!userId && supabase) {
       const user = await getSessionUser();
@@ -759,9 +913,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         : Math.min(3, Math.floor(prevStreak / 7));
 
       if (prevLastAct) {
-        const diffDays = Math.round(
-          (new Date(today).getTime() - new Date(prevLastAct).getTime()) / 86400000
-        );
+        const diffDays = differenceInCalendarDays(parseISO(today), parseISO(prevLastAct));
         if (diffDays === 1) {
           nextStreak = prevStreak + 1;
         } else if (diffDays > 1) {
@@ -770,6 +922,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             shieldUsed = true;
             nextStreak = prevStreak + 1;
             nextShields = Math.max(0, nextShields - missedDays);
+            notifier.recordEvent('Streak Shield Activated', `Consumed ${missedDays} shield(s) to protect ${nextStreak}-day streak`, 'shield-used');
             import('react-hot-toast').then(({ default: toast }) => {
               toast.success(`🛡️ Streak Shield Activated! Consumed ${missedDays} shield(s) to protect your ${nextStreak}-day streak!`, {
                 icon: '🛡️',
@@ -778,6 +931,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             }).catch(() => {});
           } else {
             nextStreak = 1;
+            notifier.recordEvent('Streak Reset', `Streak reset to Day 1 after ${missedDays} missed day(s) without shields`, 'streak-reset');
           }
         } else {
           nextStreak = Math.max(1, prevStreak);
@@ -789,6 +943,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       // Auto-award free Streak Shield every 7 consecutive days (capped at 3)
       if (!shieldUsed && nextStreak > prevStreak && nextStreak % 7 === 0 && nextShields < 3) {
         nextShields = Math.min(3, nextShields + 1);
+        notifier.recordEvent('Streak Shield Earned', `Earned Streak Shield (${nextShields}/3 Armed) at ${nextStreak}-day streak`, 'shield-earned');
         import('react-hot-toast').then(({ default: toast }) => {
           toast.success(`🛡️ New Streak Shield Earned! (${nextShields}/3 Armed)`, {
             icon: '🛡️',
@@ -954,7 +1109,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     baseAmount: number,
     claimDate?: string
   ): Promise<{ awarded: boolean; xpEarned: number; breakdown: XpBreakdown }> => {
-    const today = claimDate || format(new Date(), 'yyyy-MM-dd');
+    const today = claimDate || getLocalDateString();
     const claims = { ...timetableXpClaimsRef.current };
     const todayClaims = claims[today] ? [...claims[today]] : [];
 
@@ -1104,120 +1259,571 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     }
   }, [displayName]);
 
-  const refuelStreakShield = async (costXp: number = 100): Promise<boolean> => {
-    const currentShields = settingsRef.current?.streakShields !== undefined
-      ? Number(settingsRef.current.streakShields)
-      : Math.min(3, Math.floor(streakCountRef.current / 7));
+  const refuelStreakShield = useCallback((costXp: number = 100): Promise<boolean> => {
+    return runXpWriteSerialized(async () => {
+      const currentShields = settingsRef.current?.streakShields !== undefined
+        ? Number(settingsRef.current.streakShields)
+        : Math.min(3, Math.floor(streakCountRef.current / 7));
 
-    if (currentShields >= 3) {
+      if (currentShields >= 3) {
+        import('react-hot-toast').then(({ default: toast }) => {
+          toast.error('Streak Shield Matrix already at maximum capacity (3/3).');
+        });
+        return false;
+      }
+
+      if (totalXpRef.current < costXp) {
+        import('react-hot-toast').then(({ default: toast }) => {
+          toast.error(`Insufficient XP to refuel shield. Required: ${costXp} XP (Current: ${totalXpRef.current} XP)`);
+        });
+        return false;
+      }
+
+      const activeUid = userIdRef.current || 'default';
+      const nowIso = new Date().toISOString();
+
+      // Deduct costXp from pillar XP proportionally (starting from highest XP pillar) so sum(pillar_xp) stays consistent with total_xp
+      const updatedPillarXp = { ...pillarXpRef.current };
+      let remaining = costXp;
+      const orderedPillars = (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).sort(
+        (a, b) => (updatedPillarXp[b] || 0) - (updatedPillarXp[a] || 0)
+      );
+      const primaryPillar = orderedPillars[0] || 'Mind';
+      for (const p of orderedPillars) {
+        if (remaining <= 0) break;
+        const avail = updatedPillarXp[p] || 0;
+        const take = Math.min(avail, remaining);
+        updatedPillarXp[p] = avail - take;
+        remaining -= take;
+      }
+
+      const newTotalXp = Math.max(0, totalXpRef.current - costXp);
+      totalXpRef.current = newTotalXp;
+      setTotalXp(newTotalXp);
+      pillarXpRef.current = updatedPillarXp;
+      setPillarXp(updatedPillarXp);
+
+      const nextShields = currentShields + 1;
+      const updatedSettings = {
+        ...settingsRef.current,
+        streakShields: nextShields,
+        lastRefuelDate: nowIso,
+      };
+      setSettings(updatedSettings);
+      settingsRef.current = updatedSettings;
+
+      try {
+        const progPayload = JSON.stringify({
+          totalXp: newTotalXp,
+          pillarXp: updatedPillarXp,
+          streakCount: streakCountRef.current,
+          lastActivityDate: lastActivityRef.current,
+        });
+        localStorage.setItem(`quantum_progression_${activeUid}`, progPayload);
+        localStorage.setItem('quantum_progression_default', progPayload);
+        localStorage.setItem(`quantum_profile_settings_${activeUid}`, JSON.stringify(updatedSettings));
+      } catch {}
+
+      const actionLabel = `XP Deduction: Streak Shield Refuel (${nextShields}/3) (-${costXp} XP | Bal: ${newTotalXp})`;
+      notifier.recordEvent('Streak Shield Armed', `Spent ${costXp} XP (${nextShields}/3 Shields) · Bal: ${newTotalXp} XP`, 'shield-refuel');
+      appendLocalActivityLog(activeUid, {
+        id: `shield-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        action_type: actionLabel,
+        xp_earned: -costXp,
+        pillar: primaryPillar,
+        created_at: nowIso,
+      });
+
+      if (supabase && userIdRef.current) {
+        const { error: profErr } = await supabase.from('profiles').update({
+          total_xp: newTotalXp,
+          pillar_xp: updatedPillarXp,
+          settings: updatedSettings
+        }).eq('id', userIdRef.current);
+
+        if (profErr) {
+          syncQueue.enqueue({
+            table: 'profiles',
+            action: 'update',
+            payload: { total_xp: newTotalXp, pillar_xp: updatedPillarXp, settings: updatedSettings },
+            matchKey: 'id',
+            matchValue: userIdRef.current,
+          });
+        }
+
+        const logPayload = {
+          user_id: userIdRef.current,
+          action_type: actionLabel,
+          pillar: primaryPillar,
+          xp_earned: -costXp,
+          created_at: nowIso,
+        };
+        const { error: logErr } = await supabase.from('activity_logs').insert(logPayload);
+        if (logErr) {
+          syncQueue.enqueue({
+            table: 'activity_logs',
+            action: 'insert',
+            payload: logPayload,
+          });
+        }
+      }
+
+      audio.playSuccess();
       import('react-hot-toast').then(({ default: toast }) => {
-        toast.error('Streak Shield Matrix already at maximum capacity (3/3).');
+        toast.success(`🛡️ Streak Shield Armed! (${nextShields}/3 Armed)`, {
+          icon: '🛡️',
+          duration: 4000,
+        });
       });
-      return false;
-    }
 
-    if (totalXpRef.current < costXp) {
-      import('react-hot-toast').then(({ default: toast }) => {
-        toast.error(`Insufficient XP to refuel shield. Required: ${costXp} XP (Current: ${totalXpRef.current} XP)`);
-      });
-      return false;
-    }
-
-    const newTotalXp = Math.max(0, totalXpRef.current - costXp);
-    totalXpRef.current = newTotalXp;
-    setTotalXp(newTotalXp);
-
-    const nextShields = currentShields + 1;
-    const updatedSettings = {
-      ...settingsRef.current,
-      streakShields: nextShields,
-      lastRefuelDate: new Date().toISOString(),
-    };
-    setSettings(updatedSettings);
-    settingsRef.current = updatedSettings;
-
-    if (supabase && userIdRef.current) {
-      await supabase.from('profiles').update({
-        total_xp: newTotalXp,
-        settings: updatedSettings
-      }).eq('id', userIdRef.current);
-    }
-
-    audio.playSuccess();
-    import('react-hot-toast').then(({ default: toast }) => {
-      toast.success(`🛡️ Streak Shield Armed! (${nextShields}/3 Armed)`, {
-        icon: '🛡️',
-        duration: 4000,
-      });
+      return true;
     });
+  }, [runXpWriteSerialized]);
 
-    return true;
-  };
-
-  const deductXp = useCallback(async (
+  const deductXp = useCallback((
     target: Pillar | Partial<Record<Pillar, number>>,
     reason: string,
     amount?: number
   ): Promise<number> => {
-    let userId = userIdRef.current;
-    if (!userId) {
-      const user = await getSessionUser();
-      if (!user) return 0;
-      userId = user.id;
-      userIdRef.current = userId;
-    }
+    return runXpWriteSerialized(async () => {
+      let userId = userIdRef.current;
+      if (!userId) {
+        const user = await getSessionUser();
+        if (user) {
+          userId = user.id;
+          userIdRef.current = userId;
+        }
+      }
+      const activeUid = userId || 'default';
+      const nowIso = new Date().toISOString();
 
-    let penaltyMap: Partial<Record<Pillar, number>> = {};
-    if (typeof target === 'string') {
-      penaltyMap = { [target]: amount !== undefined ? amount : 15 };
-    } else {
-      penaltyMap = target;
-    }
+      let penaltyMap: Partial<Record<Pillar, number>> = {};
+      if (typeof target === 'string') {
+        penaltyMap = { [target]: amount !== undefined ? amount : 15 };
+      } else {
+        penaltyMap = target;
+      }
 
-    let totalDeducted = 0;
-    const currentPillarXp = { ...pillarXpRef.current };
-    const updatedPillarXp = { ...currentPillarXp };
+      let totalDeducted = 0;
+      const currentPillarXp = { ...pillarXpRef.current };
+      const updatedPillarXp = { ...currentPillarXp };
 
-    (Object.keys(penaltyMap) as Pillar[]).forEach(pillar => {
-      const pen = penaltyMap[pillar] || 0;
-      if (pen > 0) {
-        const currentVal = updatedPillarXp[pillar] || 0;
-        const newVal = Math.max(0, currentVal - pen);
-        const actualDeduction = currentVal - newVal;
-        updatedPillarXp[pillar] = newVal;
-        totalDeducted += actualDeduction;
+      (Object.keys(penaltyMap) as Pillar[]).forEach(pillar => {
+        const pen = penaltyMap[pillar] || 0;
+        if (pen > 0) {
+          const currentVal = updatedPillarXp[pillar] || 0;
+          const newVal = Math.max(0, currentVal - pen);
+          const actualDeduction = currentVal - newVal;
+          updatedPillarXp[pillar] = newVal;
+          totalDeducted += actualDeduction;
+        }
+      });
+
+      if (totalDeducted <= 0) return 0;
+
+      const currentTotal = totalXpRef.current;
+      const deductedTotal = Math.max(0, currentTotal - totalDeducted);
+      const oldTotalLevel = calculateLevel(currentTotal, baselineLevelRef.current);
+      const newTotalLevel = calculateLevel(deductedTotal, baselineLevelRef.current);
+
+      totalXpRef.current = deductedTotal;
+      setTotalXp(deductedTotal);
+
+      pillarXpRef.current = updatedPillarXp;
+      setPillarXp(updatedPillarXp);
+
+      try {
+        const progPayload = JSON.stringify({
+          totalXp: deductedTotal,
+          pillarXp: updatedPillarXp,
+          streakCount: streakCountRef.current,
+          lastActivityDate: lastActivityRef.current,
+        });
+        localStorage.setItem(`quantum_progression_${activeUid}`, progPayload);
+        localStorage.setItem('quantum_progression_default', progPayload);
+      } catch {}
+
+      const primaryPillar = typeof target === 'string' ? target : 'Mind';
+      const actionLabel = `XP Deduction: ${reason} (-${totalDeducted} XP | Bal: ${deductedTotal})`;
+
+      notifier.recordEvent(
+        'XP Deducted',
+        `-${totalDeducted} XP (${reason})${newTotalLevel < oldTotalLevel ? ` · Lvl ${oldTotalLevel} → Lvl ${newTotalLevel}` : ''} · Bal: ${deductedTotal} XP`,
+        'xp-deduct'
+      );
+
+      if (newTotalLevel < oldTotalLevel) {
+        const droppedRank = getRankForLevel(newTotalLevel);
+        toast.error(`📉 Level Dropped: Lvl ${oldTotalLevel} → Lvl ${newTotalLevel} (${droppedRank}) · ${reason} (-${totalDeducted} XP)`, {
+          duration: 6000,
+          icon: '⚠️',
+        });
+      }
+
+      appendLocalActivityLog(activeUid, {
+        id: `deduct-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        action_type: actionLabel,
+        xp_earned: -totalDeducted,
+        pillar: primaryPillar,
+        created_at: nowIso,
+      });
+
+      if (supabase && userId) {
+        try {
+          const { error: profErr } = await supabase.from('profiles').update({
+            total_xp: deductedTotal,
+            pillar_xp: updatedPillarXp,
+          }).eq('id', userId);
+
+          if (profErr) {
+            syncQueue.enqueue({
+              table: 'profiles',
+              action: 'update',
+              payload: { total_xp: deductedTotal, pillar_xp: updatedPillarXp },
+              matchKey: 'id',
+              matchValue: userId,
+            });
+          }
+
+          const logPayload = {
+            user_id: userId,
+            action_type: actionLabel,
+            pillar: primaryPillar,
+            xp_earned: -totalDeducted,
+            created_at: nowIso,
+          };
+          const { error: logErr } = await supabase.from('activity_logs').insert(logPayload);
+          if (logErr) {
+            syncQueue.enqueue({
+              table: 'activity_logs',
+              action: 'insert',
+              payload: logPayload,
+            });
+          }
+        } catch (e) {
+          console.warn('deductXp DB sync error:', e);
+        }
+      }
+
+      return totalDeducted;
+    });
+  }, [runXpWriteSerialized]);
+
+  const reconcileProgressionHistory = useCallback((silent: boolean = false): Promise<ReconciliationReport> => {
+    return runXpWriteSerialized(async () => {
+      let userId = userIdRef.current;
+      if (!userId && supabase) {
+        const user = await getSessionUser();
+        if (user) {
+          userId = user.id;
+          userIdRef.current = userId;
+        }
+      }
+      const activeUid = userId || 'default';
+
+      if (!supabase || !userId) {
+        return {
+          auditedCount: 0,
+          repairedLogs: 0,
+          recoveredXp: 0,
+          totalXp: totalXpRef.current,
+          message: 'Local offline mode active — cloud reconciliation requires authentication.',
+        };
+      }
+
+      try {
+        const [logsRes, bonusRes, execsRes, logicRes, profRes] = await Promise.all([
+          supabase.from('activity_logs').select('id, action_type, pillar, xp_earned, created_at').eq('user_id', userId).order('created_at', { ascending: true }).limit(1000),
+          supabase.from('daily_bonus_log').select('date, tier, bonus_multiplier, created_at').eq('user_id', userId),
+          supabase.from('executions').select('id, task_id, date_string, executed_at').eq('user_id', userId),
+          supabase.from('logic_xp').select('id, problem_name, xp_gained, created_at').eq('user_id', userId),
+          supabase.from('profiles').select('total_xp, pillar_xp, settings').eq('id', userId).single(),
+        ]);
+
+        const dbLogs: any[] = Array.isArray(logsRes.data) ? logsRes.data : [];
+        const dbBonuses: any[] = Array.isArray(bonusRes.data) ? bonusRes.data : [];
+        const dbExecs: any[] = Array.isArray(execsRes.data) ? execsRes.data : [];
+        const dbLogic: any[] = Array.isArray(logicRes.data) ? logicRes.data : [];
+        const timetableList: any[] = Array.isArray(profRes.data?.settings?.timetable)
+          ? profRes.data.settings.timetable
+          : Array.isArray(settingsRef.current?.timetable) ? settingsRef.current.timetable : [];
+        const execLogsFromSettings: any[] = Array.isArray(profRes.data?.settings?.execution_logs)
+          ? dedupeExecutionLogs(profRes.data.settings.execution_logs)
+          : dedupeExecutionLogs(settingsRef.current?.execution_logs || []);
+
+        const missingLogInserts: any[] = [];
+        const hasLogMatch = (dateStr: string, keyword: string, exactXp?: number) => {
+          const lowerKey = keyword.toLowerCase().trim();
+          return dbLogs.some(l => {
+            const logDate = l.created_at ? getLocalDateString(new Date(l.created_at)) : '';
+            if (logDate !== dateStr) return false;
+            const actionLower = String(l.action_type || '').toLowerCase();
+            if (lowerKey && actionLower.includes(lowerKey)) return true;
+            if (exactXp !== undefined && Number(l.xp_earned) === exactXp && !lowerKey) return true;
+            return false;
+          });
+        };
+
+        // 1. Backfill missing activity_logs entries for claimed Daily Bonuses (matching actual schema columns: date, tier, bonus_multiplier)
+        for (const bonus of dbBonuses) {
+          const bDate = String(bonus.date || '');
+          const tier = String(bonus.tier || 'silver');
+          if (bDate && !hasLogMatch(bDate, `timetable_${tier}`) && !hasLogMatch(bDate, 'Daily Bonus')) {
+            const tierXp = Math.round((tier === 'platinum' ? 60 : tier === 'gold' ? 40 : 25) * (Number(bonus.bonus_multiplier) || 1));
+            missingLogInserts.push({
+              user_id: userId,
+              action_type: `[Audit Backfill] Daily Bonus Qualified (${tier} on ${bDate})`,
+              pillar: 'Mind',
+              xp_earned: tierXp,
+              created_at: bonus.created_at || `${bDate}T12:00:00.000Z`,
+            });
+          }
+        }
+
+        // 2. Backfill missing activity_logs entries for completed execution_logs with xp_earned > 0
+        for (const ex of execLogsFromSettings) {
+          const xp = Number(ex.xp_earned) || 0;
+          const title = String(ex.task_title || ex.title || '').trim();
+          const exDate = String(ex.date || (ex.ended_at ? getLocalDateString(new Date(ex.ended_at)) : ''));
+          if (xp > 0 && ex.status === 'completed' && exDate && title) {
+            const token = title.slice(0, Math.min(18, title.length));
+            if (!hasLogMatch(exDate, token) && !hasLogMatch(exDate, 'Timetable Block')) {
+              const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(ex.pillar)
+                ? ex.pillar
+                : 'Mind';
+              missingLogInserts.push({
+                user_id: userId,
+                action_type: `[Audit Backfill] Completed: ${title}`,
+                pillar: validPillar,
+                xp_earned: xp,
+                created_at: ex.ended_at || `${exDate}T12:00:00.000Z`,
+              });
+            }
+          }
+        }
+
+        // 3. Backfill missing activity_logs entries for logic_xp solves with xp_gained > 0
+        for (const lRow of dbLogic) {
+          const xp = Number(lRow.xp_gained) || 0;
+          const pName = String(lRow.problem_name || '').trim();
+          const lDate = lRow.created_at ? getLocalDateString(new Date(lRow.created_at)) : '';
+          if (xp > 0 && pName && lDate && !hasLogMatch(lDate, pName.slice(0, 18))) {
+            missingLogInserts.push({
+              user_id: userId,
+              action_type: `[Audit Backfill] Logic: ${pName}`,
+              pillar: 'Study',
+              xp_earned: xp,
+              created_at: lRow.created_at,
+            });
+          }
+        }
+
+        // 4. Record audit log trace for historical `executions` rows missing any matching activity_logs row on that day
+        for (const exRow of dbExecs) {
+          const rawTaskId = String(exRow.task_id || '').trim();
+          const exDate = String(exRow.date_string || (exRow.executed_at ? getLocalDateString(new Date(exRow.executed_at)) : ''));
+          if (!rawTaskId || !exDate) continue;
+          const matchedTask = timetableList.find(t =>
+            normalizeExecutionTaskId(String(t.id)) === normalizeExecutionTaskId(rawTaskId) ||
+            String(t.name || '').trim().toLowerCase() === rawTaskId.toLowerCase()
+          );
+          const displayLabel = matchedTask?.name || `Task #${rawTaskId}`;
+          const token = displayLabel.slice(0, Math.min(18, displayLabel.length));
+          const alreadyLoggedInPending = missingLogInserts.some(m =>
+            getLocalDateString(new Date(m.created_at)) === exDate && m.action_type.toLowerCase().includes(token.toLowerCase())
+          );
+          if (!alreadyLoggedInPending && !hasLogMatch(exDate, token) && !hasLogMatch(exDate, rawTaskId)) {
+            const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(matchedTask?.pillar)
+              ? matchedTask.pillar
+              : 'Mind';
+            missingLogInserts.push({
+              user_id: userId,
+              action_type: `[Audit Backfill] Execution: ${displayLabel}`,
+              pillar: validPillar,
+              xp_earned: 0,
+              created_at: exRow.executed_at || `${exDate}T12:00:00.000Z`,
+            });
+          }
+        }
+
+        if (missingLogInserts.length > 0) {
+          const { error: backfillErr } = await supabase.from('activity_logs').insert(missingLogInserts);
+          if (backfillErr) {
+            console.warn('[Reconcile] backfill insert error:', backfillErr.message);
+          } else {
+            missingLogInserts.forEach((m, idx) => {
+              appendLocalActivityLog(activeUid, {
+                id: `audit-backfill-${Date.now()}-${idx}`,
+                action_type: m.action_type,
+                xp_earned: m.xp_earned,
+                pillar: m.pillar,
+                created_at: m.created_at,
+              });
+            });
+          }
+        }
+
+        // 4. Reconcile profiles.total_xp & pillar_xp against net sum(activity_logs.xp_earned)
+        const allLogs = [...dbLogs, ...missingLogInserts];
+        const ledgerByPillar: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0 };
+        for (const row of allLogs) {
+          const p = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(row.pillar)
+            ? (row.pillar as Pillar)
+            : 'Mind';
+          ledgerByPillar[p] = (ledgerByPillar[p] || 0) + (Number(row.xp_earned) || 0);
+        }
+
+        const currentPillars: Record<Pillar, number> = {
+          Study: Number(profRes.data?.pillar_xp?.Study ?? pillarXpRef.current.Study) || 0,
+          Health: Number(profRes.data?.pillar_xp?.Health ?? pillarXpRef.current.Health) || 0,
+          Finance: Number(profRes.data?.pillar_xp?.Finance ?? pillarXpRef.current.Finance) || 0,
+          Mind: Number(profRes.data?.pillar_xp?.Mind ?? pillarXpRef.current.Mind) || 0,
+        };
+        const currentTotal = Number(profRes.data?.total_xp ?? totalXpRef.current) || 0;
+
+        const reconciledPillars: Record<Pillar, number> = { ...currentPillars };
+        (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).forEach(p => {
+          reconciledPillars[p] = Math.max(0, currentPillars[p], ledgerByPillar[p]);
+        });
+
+        let pillarSum = reconciledPillars.Study + reconciledPillars.Health + reconciledPillars.Finance + reconciledPillars.Mind;
+        const netLedgerTotal = Math.max(0, allLogs.reduce((acc, r) => acc + (Number(r.xp_earned) || 0), 0));
+        const reconciledTotal = Math.max(currentTotal, netLedgerTotal, pillarSum);
+        if (reconciledTotal > pillarSum) {
+          reconciledPillars.Mind = (reconciledPillars.Mind || 0) + (reconciledTotal - pillarSum);
+          pillarSum = reconciledTotal;
+        }
+        const recoveredXp = Math.max(0, reconciledTotal - currentTotal);
+        const oldLevel = calculateLevel(currentTotal, baselineLevelRef.current);
+        const newLevel = calculateLevel(reconciledTotal, baselineLevelRef.current);
+
+        if (
+          recoveredXp > 0 ||
+          reconciledPillars.Study !== currentPillars.Study ||
+          reconciledPillars.Health !== currentPillars.Health ||
+          reconciledPillars.Finance !== currentPillars.Finance ||
+          reconciledPillars.Mind !== currentPillars.Mind
+        ) {
+          setPillarXp(reconciledPillars);
+          setTotalXp(reconciledTotal);
+          pillarXpRef.current = reconciledPillars;
+          totalXpRef.current = reconciledTotal;
+
+          try {
+            const progSnap = JSON.stringify({
+              totalXp: reconciledTotal,
+              pillarXp: reconciledPillars,
+              streakCount: streakCountRef.current,
+              lastActivityDate: lastActivityRef.current,
+            });
+            localStorage.setItem(`quantum_progression_${activeUid}`, progSnap);
+            localStorage.setItem('quantum_progression_default', progSnap);
+          } catch {}
+
+          const cleanSettings = { ...(profRes.data?.settings || settingsRef.current || {}) };
+          delete cleanSettings.activeSlumpNotice;
+
+          await supabase.from('profiles').update({
+            total_xp: reconciledTotal,
+            pillar_xp: reconciledPillars,
+            settings: cleanSettings,
+          }).eq('id', userId);
+
+          if (recoveredXp > 0) {
+            // Log a 0-XP idempotent audit checkpoint so sum(activity_logs) never inflates on repeat runs
+            const auditMarker = `[Audit Sync] Reconciled +${recoveredXp} unlogged/restored XP to match Ledger (Bal: ${reconciledTotal})`;
+            const markerTs = new Date().toISOString();
+            await supabase.from('activity_logs').insert({
+              user_id: userId,
+              action_type: auditMarker,
+              pillar: 'Mind',
+              xp_earned: 0,
+              created_at: markerTs,
+            });
+            appendLocalActivityLog(activeUid, {
+              id: `audit-sync-${Date.now()}`,
+              action_type: auditMarker,
+              xp_earned: 0,
+              pillar: 'Mind',
+              created_at: markerTs,
+            });
+            notifier.recordEvent(
+              'XP Restored from Ledger',
+              `+${recoveredXp} XP reconciled (Balance: ${reconciledTotal.toLocaleString()} XP · Lvl ${newLevel} ${getRankForLevel(newLevel)})`,
+              'reconcile'
+            );
+          }
+
+          if (newLevel > oldLevel) {
+            const newRank = getRankForLevel(newLevel);
+            confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
+            setLevelUpData({ pillar: 'Global', newLevel, newRank });
+            setShowLevelUp(true);
+            notifier.recordEvent('Level Reconciled Up!', `Lvl ${oldLevel} → Lvl ${newLevel} (${newRank})`, 'level-up');
+          }
+
+          const currentEarned = earnedBadgeIdsRef.current || [];
+          const reconcileBadges = BADGES.filter(
+            b => !currentEarned.includes(b.id) && checkBadgeTriggers(b.id, {
+              totalXp: currentTotal,
+              newTotalXp: reconciledTotal,
+              oldLevel,
+              newLevel,
+              streak: streakCountRef.current,
+              actionType: 'reconcile_audit',
+            })
+          );
+          if (reconcileBadges.length > 0) {
+            const updatedBadgeIds = Array.from(new Set([...currentEarned, ...reconcileBadges.map(b => b.id)]));
+            setEarnedBadgeIds(updatedBadgeIds);
+            earnedBadgeIdsRef.current = updatedBadgeIds;
+            localStorage.setItem(`quantum_badges_${activeUid}`, JSON.stringify(updatedBadgeIds));
+            await supabase.from('user_earned_badges').upsert(
+              reconcileBadges.map(b => ({ user_id: userId, badge_id: b.id, earned_at: new Date().toISOString() })),
+              { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
+            );
+            const names = reconcileBadges.map(b => b.name).slice(0, 3).join(', ');
+            toast.success(`🏆 ${reconcileBadges.length} Badge(s) Unlocked: ${names}`, { duration: 5000 });
+            notifier.recordEvent('Badges Unlocked', names, 'badge-unlock');
+          }
+        }
+
+        const msg =
+          missingLogInserts.length > 0 || recoveredXp > 0
+            ? `Reconciled +${recoveredXp} XP and backfilled ${missingLogInserts.length} missing log(s).`
+            : `All ${allLogs.length} activity logs match your XP balance (${reconciledTotal.toLocaleString()} XP).`;
+
+        if (!silent && (missingLogInserts.length > 0 || recoveredXp > 0)) {
+          toast.success(`🔍 ${msg}`, { duration: 5000 });
+        }
+
+        return {
+          auditedCount: allLogs.length,
+          repairedLogs: missingLogInserts.length,
+          recoveredXp,
+          totalXp: reconciledTotal,
+          message: msg,
+        };
+      } catch (err) {
+        console.warn('[reconcileProgressionHistory] error:', err);
+        return {
+          auditedCount: 0,
+          repairedLogs: 0,
+          recoveredXp: 0,
+          totalXp: totalXpRef.current,
+          message: 'Could not complete reconciliation check.',
+        };
       }
     });
+  }, [runXpWriteSerialized]);
 
-    const currentTotal = totalXpRef.current;
-    const deductedTotal = Math.max(0, currentTotal - totalDeducted);
-
-    totalXpRef.current = deductedTotal;
-    setTotalXp(deductedTotal);
-
-    pillarXpRef.current = updatedPillarXp;
-    setPillarXp(updatedPillarXp);
-
-    if (supabase && userId) {
-      try {
-        await supabase.from('profiles').update({
-          total_xp: deductedTotal,
-          pillar_xp: updatedPillarXp,
-        }).eq('id', userId);
-
-        await supabase.from('action_logs').insert({
-          user_id: userId,
-          action_type: `XP Deduction: ${reason} (-${totalDeducted} XP)`,
-          pillar: typeof target === 'string' ? target : 'Mind',
-          xp_earned: -totalDeducted,
-        });
-      } catch (e) {
-        console.warn('deductXp DB sync error:', e);
-      }
+  const hasAutoReconciledRef = useRef(false);
+  useEffect(() => {
+    if (!loading && supabase && userIdRef.current && !hasAutoReconciledRef.current) {
+      hasAutoReconciledRef.current = true;
+      void reconcileProgressionHistory(false);
     }
-
-    return totalDeducted;
-  }, []);
+  }, [loading, reconcileProgressionHistory]);
 
   const closeLevelUp = useCallback(() => {
     setShowLevelUp(false);
@@ -1346,14 +1952,28 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         },
         setTheme: (newTheme: string) => {
           setThemeState(newTheme);
-          if (userIdRef.current) {
-            localStorage.setItem(`quantum_theme_${userIdRef.current}`, newTheme);
-            if (supabase) {
-              supabase.from('profiles').select('settings').eq('id', userIdRef.current).single().then(({data}) => {
-                const updatedSettings = { ...(data?.settings || {}), theme: newTheme };
-                supabase?.from('profiles').update({ settings: updatedSettings }).eq('id', userIdRef.current).then();
-              });
-            }
+          const uid = userIdRef.current || 'default';
+          localStorage.setItem(`quantum_theme_${uid}`, newTheme);
+          const optimisticSettings = { ...(settingsRef.current || {}), theme: newTheme };
+          setSettings(optimisticSettings);
+          settingsRef.current = optimisticSettings;
+          if (userIdRef.current && supabase) {
+            supabase.from('profiles').select('settings').eq('id', userIdRef.current).single().then(({ data }) => {
+              const remoteSettings = data?.settings || {};
+              const safeLogs = dedupeExecutionLogs([
+                ...(Array.isArray(remoteSettings.execution_logs) ? remoteSettings.execution_logs : []),
+                ...(Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : []),
+              ]);
+              const updatedSettings = {
+                ...remoteSettings,
+                ...(settingsRef.current || {}),
+                theme: newTheme,
+                execution_logs: safeLogs,
+              };
+              setSettings(updatedSettings);
+              settingsRef.current = updatedSettings;
+              supabase?.from('profiles').update({ settings: updatedSettings }).eq('id', userIdRef.current!).then();
+            });
           }
         },
         resetProgression,
@@ -1363,6 +1983,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         loading,
         refuelStreakShield,
         deductXp,
+        reconcileProgressionHistory,
       }}
     >
       {children}

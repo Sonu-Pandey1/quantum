@@ -14,8 +14,9 @@ import { dedupeExecutionLogs } from '../lib/utils';
 
 export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => void }) {
   const { stats, refresh, loadMore } = useEngagement();
-  const { state: { totalXp, totalLevel, rank, settings } } = useProgression();
+  const { state: { totalXp, totalLevel, rank, settings }, reconcileProgressionHistory } = useProgression();
   const [refreshing, setRefreshing] = useState(false);
+  const [auditing, setAuditing] = useState(false);
   const observerTarget = useRef(null);
 
   useEffect(() => {
@@ -236,14 +237,29 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
                 Neural Activity · Persistence Logic
               </p>
             </div>
-            <button
-              onClick={handleRefresh}
-              disabled={refreshing}
-              className="flex items-center space-x-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-xl text-primary text-xs font-bold uppercase tracking-widest hover:bg-primary/20 transition-all disabled:opacity-50"
-            >
-              <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
-              <span>{refreshing ? 'Syncing...' : 'Sync Data'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={async () => {
+                  setAuditing(true);
+                  await reconcileProgressionHistory(false);
+                  await refresh();
+                  setAuditing(false);
+                }}
+                disabled={auditing || refreshing}
+                className="flex items-center space-x-2 px-4 py-2 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 text-xs font-bold uppercase tracking-widest hover:bg-emerald-500/20 transition-all disabled:opacity-50"
+              >
+                <ShieldCheck size={14} className={auditing ? 'animate-pulse' : ''} />
+                <span>{auditing ? 'Auditing...' : 'Audit XP & Logs'}</span>
+              </button>
+              <button
+                onClick={handleRefresh}
+                disabled={refreshing}
+                className="flex items-center space-x-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-xl text-primary text-xs font-bold uppercase tracking-widest hover:bg-primary/20 transition-all disabled:opacity-50"
+              >
+                <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+                <span>{refreshing ? 'Syncing...' : 'Sync Data'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="lg:col-span-3">
@@ -571,8 +587,8 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
                                 {log.status === 'completed' ? '🎯 Done' : '⚠️ Left Midway'}
                               </span>
                             </td>
-                            <td className="p-3 font-mono font-black text-primary">
-                              +{log.xp_earned || 0} XP
+                            <td className={`p-3 font-mono font-black ${(Number(log.xp_earned) || 0) < 0 ? 'text-red-400' : 'text-primary'}`}>
+                              {(Number(log.xp_earned) || 0) < 0 ? `${Number(log.xp_earned)} XP` : `+${log.xp_earned || 0} XP`}
                             </td>
                             <td className="p-3 text-textMuted max-w-[200px] truncate" title={log.reason}>
                               {log.reason || 'No justification provided'}
@@ -640,7 +656,9 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
                         </div>
                       </div>
                       <div className="flex items-center space-x-2 shrink-0">
-                        <span className="text-xs font-black text-primary">+{act.xp} XP</span>
+                        <span className={`text-xs font-black ${act.xp < 0 ? 'text-red-400' : act.xp === 0 ? 'text-emerald-400' : 'text-primary'}`}>
+                          {act.xp < 0 ? `${act.xp} XP` : `+${act.xp} XP`}
+                        </span>
                         <ChevronRight size={14} className="text-textMuted" />
                       </div>
                     </motion.div>

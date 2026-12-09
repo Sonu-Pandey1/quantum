@@ -1,9 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { Trophy, Zap, Bell, BellOff, Sparkles, Volume2, VolumeX, Lightbulb } from 'lucide-react';
-import { useProgression } from '../hooks/useProgression';
+import { Trophy, Zap, Bell, BellOff, Sparkles, Volume2, VolumeX, Lightbulb, Trash2 } from 'lucide-react';
+import { useProgression, getLevelProgress } from '../hooks/useProgression';
 import { audio } from '../lib/audio';
-import { notifier } from '../lib/notifications';
+import { notifier, type NotificationLog } from '../lib/notifications';
 import { APP_CORE_LABEL } from '../lib/version';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
 import toast from 'react-hot-toast';
@@ -23,8 +23,28 @@ export function Header({
   const allThoughts = loadSavedThoughts(state.settings?.customThoughts);
   const rawTodayThought = getTodayThought(allThoughts);
   const todayThought = rawTodayThought || DEFAULT_DAILY_THOUGHTS[0];
-  const [notifGranted, setNotifGranted] = useState(false);
+  const [notifGranted, setNotifGranted] = useState(() => notifier.isGranted());
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifHistory, setNotifHistory] = useState<NotificationLog[]>(() => notifier.getHistory());
+  const notifContainerRef = useRef<HTMLDivElement>(null);
   const [isMuted, setIsMuted] = useState(() => audio.isAudioMuted());
+
+  useEffect(() => {
+    const syncHistory = () => setNotifHistory(notifier.getHistory());
+    window.addEventListener('quantum_notification_added', syncHistory);
+    return () => window.removeEventListener('quantum_notification_added', syncHistory);
+  }, []);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [notifOpen]);
 
   const handleToggleMute = () => {
     const nextMuted = audio.toggleMute();
@@ -36,10 +56,6 @@ export function Header({
       toast('Sound Effects Muted 🔇', { icon: '🔇' });
     }
   };
-
-  useEffect(() => {
-    setNotifGranted(notifier.isGranted());
-  }, []);
 
   const handleToggleNotifications = async () => {
     audio.playClick();
@@ -71,9 +87,7 @@ export function Header({
     }
   };
 
-  const getProgress = (xp: number) => {
-    return (Math.max(0, xp) % 100);
-  };
+  const lvlProgress = getLevelProgress(state.totalXp, state.baselineLevel || 0);
 
   return (
     <header className="shrink-0 h-[72px] md:h-20 bg-[#0a0a0c]/85 md:bg-[#0a0a0c]/40 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-[90] sticky top-0 border-b border-white/5">
@@ -155,20 +169,87 @@ export function Header({
           {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
         </button>
 
-        {/* Phone / Device Notification Permission Toggle */}
-        <button
-          onClick={handleToggleNotifications}
-          title={notifGranted ? "Device Notifications Active" : "Enable Phone / Device Notifications"}
-          className={`p-2 rounded-xl border transition-all ${
-            notifGranted
-              ? 'bg-primary/10 border-primary/30 text-primary hover:bg-primary/20 shadow-[0_0_12px_rgba(59,130,246,0.2)]'
-              : 'bg-white/5 border-white/10 text-textMuted hover:text-white hover:bg-white/10'
-          }`}
-        >
-          {notifGranted ? <Bell size={18} className="animate-pulse" /> : <BellOff size={18} />}
-        </button>
+        {/* Event Feed & Device Notification Toggle */}
+        <div className="relative" ref={notifContainerRef}>
+          <button
+            onClick={() => {
+              audio.playClick();
+              setNotifHistory(notifier.getHistory());
+              setNotifOpen(prev => !prev);
+            }}
+            title="Event & Notification Log (Levels, XP, Badges & Alerts)"
+            className={`relative p-2 rounded-xl border transition-all ${
+              notifGranted
+                ? 'bg-primary/10 border-primary/30 text-primary hover:bg-primary/20 shadow-[0_0_12px_rgba(59,130,246,0.2)]'
+                : 'bg-white/5 border-white/10 text-textMuted hover:text-white hover:bg-white/10'
+            }`}
+          >
+            {notifGranted ? <Bell size={18} className="animate-pulse" /> : <BellOff size={18} />}
+            {notifHistory.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary text-[9px] font-black text-white flex items-center justify-center">
+                {Math.min(99, notifHistory.length)}
+              </span>
+            )}
+          </button>
+
+          {notifOpen && (
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[#0e1017]/95 backdrop-blur-xl border border-white/10 shadow-2xl p-3 z-[200] space-y-2.5">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <div>
+                  <h4 className="text-xs font-black uppercase tracking-wider text-white">System Event Log</h4>
+                  <p className="text-[10px] text-textMuted">Levels, Ranks, XP Changes, Shields & Sync Alerts</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleToggleNotifications}
+                    className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase border transition-all ${
+                      notifGranted
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                        : 'bg-primary/15 border-primary/30 text-primary hover:bg-primary/25'
+                    }`}
+                  >
+                    {notifGranted ? 'Alerts On' : 'Enable Alerts'}
+                  </button>
+                  {notifHistory.length > 0 && (
+                    <button
+                      onClick={() => {
+                        notifier.clearHistory();
+                        setNotifHistory([]);
+                      }}
+                      title="Clear Event Log"
+                      className="p-1.5 rounded-lg bg-white/5 hover:bg-red-500/15 text-textMuted hover:text-red-400 transition-colors"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1 scrollbar-thin scrollbar-thumb-surfaceHighlight">
+                {notifHistory.length === 0 ? (
+                  <p className="py-6 text-center text-[11px] text-textMuted">
+                    No system events recorded yet. Every level up, XP deduction, shield event, and sync update will appear here.
+                  </p>
+                ) : (
+                  notifHistory.map(item => (
+                    <div key={item.id} className="p-2.5 rounded-xl bg-white/[0.03] border border-white/5 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-textMain truncate">{item.title}</span>
+                        <span className="text-[9px] text-textMuted font-mono shrink-0">
+                          {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-textMuted leading-snug">{item.body}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <div
+          title={`Lvl ${state.totalLevel} (${state.rank}) — ${lvlProgress.xpIntoLevel.toLocaleString()} / ${lvlProgress.xpNeeded.toLocaleString()} XP to Lvl ${state.totalLevel + 1}`}
           className="flex items-center space-x-3 md:space-x-6 cursor-pointer group hover:bg-white/5 p-2 rounded-xl transition-colors"
           onClick={() => {
             audio.playClick();
@@ -184,7 +265,7 @@ export function Header({
               <motion.div
                 className="bg-gradient-to-r from-primary to-blue-400 h-full w-full"
                 initial={{ width: 0 }}
-                animate={{ width: `${getProgress(state.totalXp)}%` }}
+                animate={{ width: `${lvlProgress.progressPct}%` }}
               />
             </div>
           </div>

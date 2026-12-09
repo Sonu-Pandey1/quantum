@@ -48,21 +48,43 @@ export function LogicHub({ onBack }: { onBack: () => void }) {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) { uid = session.user.id; setUserId(uid); }
       }
-      if (settings?.logicProblems) {
-        setProblems(settings.logicProblems);
+      let loadedProblems: Problem[] | null = null;
+      if (settings?.logicProblems && Array.isArray(settings.logicProblems)) {
+        loadedProblems = settings.logicProblems;
       } else {
         const saved = localStorage.getItem(`quantum_logic_problems_${uid}`);
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            setProblems(parsed);
-          } catch {
-            resetProblems(uid);
-          }
-        } else {
-          resetProblems(uid);
+            if (Array.isArray(parsed)) loadedProblems = parsed;
+          } catch {}
         }
       }
+
+      if (!loadedProblems) {
+        loadedProblems = generateProblems();
+      }
+
+      // Sync completion state from Supabase logic_xp table so database solves stay authoritative
+      if (uid !== 'default' && supabase) {
+        try {
+          const { data: dbSolves } = await supabase
+            .from('logic_xp')
+            .select('problem_name')
+            .eq('user_id', uid);
+          if (Array.isArray(dbSolves) && dbSolves.length > 0) {
+            const solvedNames = new Set(dbSolves.map((r: any) => String(r.problem_name || '').toLowerCase().trim()));
+            loadedProblems = loadedProblems.map(p =>
+              solvedNames.has(p.title.toLowerCase().trim()) ? { ...p, completed: true } : p
+            );
+          }
+        } catch (err) {
+          console.warn('[LogicHub] logic_xp load warning:', err);
+        }
+      }
+
+      setProblems(loadedProblems);
+      localStorage.setItem(`quantum_logic_problems_${uid}`, JSON.stringify(loadedProblems));
     };
     init();
   }, []);
@@ -73,20 +95,6 @@ export function LogicHub({ onBack }: { onBack: () => void }) {
       setProblems(settings.logicProblems);
     }
   }, [settings?.logicProblems]);
-
-  const resetProblems = async (uid: string) => {
-    const fresh = generateProblems();
-    setProblems(fresh);
-    localStorage.setItem(`quantum_logic_problems_${uid}`, JSON.stringify(fresh));
-    if (uid !== 'default' && supabase) {
-      await updateProfile({
-        settings: {
-          ...settings,
-          logicProblems: fresh
-        }
-      });
-    }
-  };
 
   const handleSolve = async (id: number) => {
     const problem = problems.find(p => p.id === id);
@@ -103,6 +111,16 @@ export function LogicHub({ onBack }: { onBack: () => void }) {
     setProblems(updated);
     localStorage.setItem(`quantum_logic_problems_${userId}`, JSON.stringify(updated));
     if (userId !== 'default' && supabase) {
+      try {
+        await supabase.from('logic_xp').insert({
+          user_id: userId,
+          problem_name: problem.title,
+          difficulty: problem.difficulty,
+          xp_gained: xp,
+        });
+      } catch (err) {
+        console.warn('[LogicHub] logic_xp insert warning:', err);
+      }
       await updateProfile({
         settings: {
           ...settings,

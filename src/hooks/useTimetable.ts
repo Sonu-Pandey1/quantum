@@ -604,17 +604,19 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
     try {
       if (supabase && activeUid) {
         if (existing && existing.id && !existing.id.startsWith('local-')) {
-          await supabase
+          const { error: compUpdErr } = await supabase
             .from('daily_completions')
             .update({ completed: newCompleted, completed_at: newCompleted ? new Date().toISOString() : null })
             .eq('id', existing.id)
             .eq('user_id', activeUid);
+          if (compUpdErr) console.warn('[useTimetable] daily_completions update warning:', compUpdErr.message);
         } else {
-          const { data: inserted } = await supabase
+          const { data: inserted, error: compInsErr } = await supabase
             .from('daily_completions')
             .upsert({ user_id: activeUid, date: today, task_id: stringTaskId, completed: newCompleted, completed_at: newCompleted ? new Date().toISOString() : null }, { onConflict: 'user_id,date,task_id' })
             .select()
             .maybeSingle();
+          if (compInsErr) console.warn('[useTimetable] daily_completions upsert warning:', compInsErr.message);
           if (inserted) {
             setCompletions(prev => prev.map(c => String(c.task_id) === stringTaskId ? inserted : c));
           }

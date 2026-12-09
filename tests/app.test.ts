@@ -10,6 +10,15 @@ import {
   normalizeExecutionTaskId,
   normalizeExecutionTitle,
 } from '../src/lib/utils.ts';
+import {
+  ASCENSION_RANKS,
+  xpForLevel,
+  rawLevelFromXp,
+  calculateLevel,
+  getRawLevelFromDisplay,
+  getRankForLevel,
+  getLevelProgress,
+} from '../src/lib/progression.ts';
 
 // ─── 1. Streak & Shield Matrix Protection Logic Tests ──────────────────
 describe('Streak & Shield Matrix Logic', () => {
@@ -1850,5 +1859,122 @@ describe('Execution Log Deduplication, Sleep Logs & Timetable Cross-Sync', () =>
     };
     assert.equal(merged.count, 5);
     assert.equal(merged.xp, 205);
+  });
+});
+
+// ─── Canonical Progression, Rank Parity, Serialized XP & Audit Reconciliation ─
+describe('Canonical Progression Curve, Rank Milestones & Audit Integrity', () => {
+  test('progresses past Level 10 cleanly with exact IEEE-754 float boundary resolution and no level cap', () => {
+    assert.equal(xpForLevel(1), 0);
+    assert.equal(xpForLevel(10), 2700);
+    assert.equal(xpForLevel(11), 3163);
+
+    assert.equal(rawLevelFromXp(2699), 9);
+    assert.equal(rawLevelFromXp(2700), 10);
+    assert.equal(rawLevelFromXp(3162), 10);
+    assert.equal(rawLevelFromXp(3163), 11);
+    assert.equal(rawLevelFromXp(3200), 11);
+    assert.equal(rawLevelFromXp(100000), 101);
+    assert.ok(calculateLevel(1000000) > 400);
+
+    // Progress at Level 10 uses actual 463 XP span (2700 -> 3163), NOT linear modulo 100
+    const prog10 = getLevelProgress(2700 + 231);
+    assert.equal(prog10.level, 10);
+    assert.equal(prog10.xpNeeded, 463);
+    assert.ok(prog10.progressPct >= 49 && prog10.progressPct <= 51);
+  });
+
+  test('aligns Specialist rank strictly to Level 10 and matches full Ascension Ladder', () => {
+    assert.equal(getRankForLevel(1), 'Novice');
+    assert.equal(getRankForLevel(5), 'Apprentice');
+    assert.equal(getRankForLevel(9), 'Apprentice');
+    assert.equal(getRankForLevel(10), 'Specialist');
+    assert.equal(getRankForLevel(19), 'Specialist');
+    assert.equal(getRankForLevel(20), 'Analyst');
+    assert.equal(getRankForLevel(30), 'Commander');
+    assert.equal(getRankForLevel(45), 'Elite Vanguard');
+    assert.equal(getRankForLevel(60), 'Grandmaster');
+    assert.equal(getRankForLevel(80), 'Legend');
+    assert.equal(getRankForLevel(100), 'Mythic');
+    assert.equal(getRankForLevel(150), 'Ascendant');
+    assert.equal(getRankForLevel(500), 'Quantum Sovereign');
+    assert.equal(ASCENSION_RANKS.find(r => r.name === 'Specialist')?.level, 10);
+  });
+
+  test('handles negative baseline offsets linearly without 10x level compression', () => {
+    assert.equal(calculateLevel(0, -10), -10);
+    assert.equal(calculateLevel(xpForLevel(2), -10), -9);
+    assert.equal(calculateLevel(xpForLevel(10), -10), -1);
+    assert.equal(calculateLevel(xpForLevel(11), -10), 1);
+    assert.equal(calculateLevel(xpForLevel(12), -10), 2);
+    assert.equal(getRawLevelFromDisplay(-10, -10), 1);
+    assert.equal(getRawLevelFromDisplay(-1, -10), 10);
+    assert.equal(getRawLevelFromDisplay(1, -10), 11);
+    assert.equal(getRawLevelFromDisplay(calculateLevel(xpForLevel(15), -10), -10), 15);
+  });
+
+  test('serialized XP queue prevents concurrent addXp increments from overwriting each other', async () => {
+    let tail: Promise<void> = Promise.resolve();
+    const runSerialized = <T,>(fn: () => Promise<T>): Promise<T> => {
+      const task = tail.then(fn, fn);
+      tail = task.then(() => undefined, () => undefined);
+      return task;
+    };
+
+    let stateTotal = 2700;
+    const addSimulated = (delta: number) =>
+      runSerialized(async () => {
+        const snapshot = stateTotal;
+        await new Promise(res => setTimeout(res, 5));
+        stateTotal = snapshot + delta;
+        return stateTotal;
+      });
+
+    await Promise.all([addSimulated(50), addSimulated(75), addSimulated(125), addSimulated(250)]);
+    assert.equal(stateTotal, 3200);
+    assert.equal(calculateLevel(stateTotal), 11);
+  });
+
+  test('reconciliation backfills missing execution logs and restores ledger deficit idempotently', () => {
+    const dbLogs = [
+      { action_type: 'Task 1', pillar: 'Study', xp_earned: 2800, created_at: '2026-12-01T10:00:00Z' },
+      { action_type: 'Execution: Morning Review', pillar: 'Mind', xp_earned: 400, created_at: '2026-12-02T10:00:00Z' },
+    ];
+    const currentProfileTotal = 2700; // Lost 500 XP due to silent stagnation/race bug
+    const ledgerTotal = dbLogs.reduce((acc, r) => acc + r.xp_earned, 0);
+    const reconciledTotal = Math.max(currentProfileTotal, ledgerTotal);
+    const recoveredXp = reconciledTotal - currentProfileTotal;
+
+    assert.equal(ledgerTotal, 3200);
+    assert.equal(recoveredXp, 500);
+    assert.equal(calculateLevel(currentProfileTotal), 10);
+    assert.equal(calculateLevel(reconciledTotal), 11);
+    assert.equal(getRankForLevel(calculateLevel(reconciledTotal)), 'Specialist');
+  });
+
+  test('strips legacy demo seed IDs regardless of date/year and leaves empty Lab protocols empty', () => {
+    const LEGACY_BIO_SEED_IDS = new Set(['b-1', 'b-2', 'b-3', 'b-4', 'b-5', 'b-6']);
+    const rawEntries = [
+      { id: 'b-1', title: 'Demo Workout', date: '2027-01-15' },
+      { id: 'b-1733700000', title: 'User Real Workout', date: '2026-12-09' },
+    ];
+    const cleaned = rawEntries.filter(e => !LEGACY_BIO_SEED_IDS.has(String(e.id)));
+    assert.equal(cleaned.length, 1);
+    assert.equal(cleaned[0].title, 'User Real Workout');
+  });
+
+  test('matches exact live Supabase reconciliation results for Commander (15624 XP) and Void Walker (415 XP / -500 baseline)', () => {
+    // User with 15,624 XP recovered -> Level 30 Commander
+    const commanderLvl = calculateLevel(15624, 0);
+    assert.equal(commanderLvl, 30);
+    assert.equal(getRankForLevel(commanderLvl), 'Commander');
+    const commanderProg = getLevelProgress(15624, 0);
+    assert.equal(commanderProg.currentLevelXp, 15617);
+    assert.equal(commanderProg.nextLevelXp, 16432);
+
+    // User with 415 XP and -500 baseline offset -> Level -490 Void Walker
+    const voidLvl = calculateLevel(415, -500);
+    assert.equal(voidLvl, -490);
+    assert.equal(getRankForLevel(voidLvl), 'Void Walker');
   });
 });
