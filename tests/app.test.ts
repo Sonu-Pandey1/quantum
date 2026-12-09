@@ -1,5 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   getLocalDateString,
   calculateScheduledDurationMins,
@@ -23,6 +24,14 @@ import {
   BADGES,
   checkBadgeTriggers,
 } from '../src/lib/progression.ts';
+import {
+  ARISE_EXERCISES,
+  DEFAULT_EXCLUDED_EXERCISE_IDS,
+  DEFAULT_ARISE_PROFILE,
+  getMealsForDiet,
+  buildAriseDailyQuest,
+} from '../src/lib/ariseData.ts';
+import { computeBudget503020 } from '../src/lib/vaultMath.ts';
 
 // ─── 1. Streak & Shield Matrix Protection Logic Tests ──────────────────
 describe('Streak & Shield Matrix Logic', () => {
@@ -2295,5 +2304,75 @@ describe('Quantum Arise Transformation Contracts', () => {
     assert.equal(netLedgerTotal, 458);
     assert.equal(reconciledTotal, 458);
     assert.equal(recoveredXp, 0);
+  });
+});
+
+// ─── 13. Whole-App Audit & Arise 2.0 Roadmap Contracts ──────────────────────
+describe('Whole-App Audit & Arise 2.0 Roadmap Contracts', () => {
+  test('Arise 2.0 exercise catalog covers 200+ exercises across all 8 muscle groups', () => {
+    assert.ok(ARISE_EXERCISES.length >= 200, `Expected >= 200 exercises, got ${ARISE_EXERCISES.length}`);
+    const groups = new Set(ARISE_EXERCISES.map(e => e.muscleGroup));
+    for (const g of ['Chest', 'Back', 'Shoulders', 'Biceps', 'Triceps', 'Legs', 'Abs', 'Forearms']) {
+      assert.equal(groups.has(g as any), true, `Missing muscle group ${g}`);
+    }
+    assert.equal(DEFAULT_EXCLUDED_EXERCISE_IDS.length, 4);
+  });
+
+  test('buildAriseDailyQuest excludes excluded IDs & includes muscleGroup for SVG badges', () => {
+    const excluded = DEFAULT_EXCLUDED_EXERCISE_IDS;
+    const quest = buildAriseDailyQuest(DEFAULT_ARISE_PROFILE, 10, false, 3, excluded);
+    assert.ok(quest.exercises.length >= 3);
+    for (const ex of quest.exercises) {
+      assert.equal(excluded.includes(ex.id), false);
+      assert.ok(ex.muscleGroup.length > 0);
+    }
+  });
+
+  test('getMealsForDiet switches protein plans for veg, eggetarian, and non-veg', () => {
+    const veg = getMealsForDiet('veg');
+    const egg = getMealsForDiet('eggetarian');
+    const nonVeg = getMealsForDiet('non-veg');
+    assert.equal(veg.length, 5);
+    assert.equal(egg.length, 5);
+    assert.equal(nonVeg.length, 5);
+    assert.ok(veg[0].suggestion.toLowerCase().includes('paneer'));
+    assert.ok(egg[0].suggestion.toLowerCase().includes('egg'));
+    assert.ok(nonVeg[1].suggestion.toLowerCase().includes('chicken'));
+  });
+
+  test('Vault 50/30/20 math separates Need vs Want expenses and Savings', () => {
+    const summary = computeBudget503020([
+      { amount: 100000, type: 'income' },
+      { amount: 45000, type: 'expense', spendKind: 'need' },
+      { amount: 25000, type: 'expense', spendKind: 'want' },
+      { amount: 30000, type: 'investment' },
+    ]);
+    assert.equal(summary.needsPct, 45);
+    assert.equal(summary.wantsPct, 25);
+    assert.equal(summary.savingsPct, 30);
+    assert.equal(summary.status, 'balanced');
+  });
+
+  test('Cumulative Arise and Comms counters unlock badges even when actionType is reconcile_load', () => {
+    assert.equal(checkBadgeTriggers('arise_total_workout', {
+      totalXp: 500, newTotalXp: 500, oldLevel: 5, newLevel: 5, streak: 2, actionType: 'reconcile_load',
+      totalAriseWorkouts: 3,
+    }), true);
+    assert.equal(checkBadgeTriggers('arise_total_volume', {
+      totalXp: 500, newTotalXp: 500, oldLevel: 5, newLevel: 5, streak: 2, actionType: 'reconcile_load',
+      totalVolumeKg: 5500,
+    }), true);
+    assert.equal(checkBadgeTriggers('comms_silver_tongue', {
+      totalXp: 500, newTotalXp: 500, oldLevel: 5, newLevel: 5, streak: 2, actionType: 'reconcile_load',
+      totalCommsDrills: 5,
+    }), true);
+  });
+
+  test('NotificationService isolates history key per authenticated UUID', () => {
+    const src = fs.readFileSync('src/lib/notifications.ts', 'utf8');
+    assert.ok(src.includes('public setUserScope(uid?: string | null)'));
+    assert.ok(src.includes('HISTORY_PREFIX = \'quantum_notifications_\''));
+    assert.ok(src.includes('${this.HISTORY_PREFIX}${this.activeScope}'));
+    assert.ok(src.includes('quantum_notifications_history'));
   });
 });

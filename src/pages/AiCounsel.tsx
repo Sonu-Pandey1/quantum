@@ -16,7 +16,7 @@ import {
   isApiKeyConfigured
 } from '../lib/aiService';
 import type { ChatMessage } from '../lib/aiService';
-import { cn } from '../lib/utils';
+import { cn, isAuthenticatedUid } from '../lib/utils';
 
 interface SavedTask {
   id: number;
@@ -29,9 +29,9 @@ interface SavedTask {
 
 const PRESET_CHIPS = [
   { text: '🧬 Compile Quantum Strategy Report', category: 'Strategy' },
-  { text: '💪 Optimize my Health & routine blocks', category: 'Health' },
+  { text: '💪 Optimize my Body & Arise blocks', category: 'Health' },
   { text: '💼 Suggest high-yield Finance pillars', category: 'Finance' },
-  { text: '🧘 Share daily Mindful focus techniques', category: 'Mind' }
+  { text: '🎙️ Improve my Communication & Presentation', category: 'Comms' }
 ];
 
 export function AiCounsel() {
@@ -83,7 +83,7 @@ export function AiCounsel() {
         role: 'model',
         parts: [{ text: `System online. Neural Counsel Link established, Commander ${state.displayName || 'Agent'}.
 
-I am the strategic brain of your Quantum Growth OS. I monitor your Study, Health, Finance, and Mind progression matrices.
+I am the strategic brain of your Quantum Growth OS (${state.userTrack} Track). I monitor your Study, Body, Finance, Mind, and Comms progression matrices.
 
 How shall we optimize your path today? You can converse with me directly, compile your comprehensive **Growth strategy Report**, or trigger the **Daily Timetable Optimizer**. Try enabling **OS Sync Mode** to give me direct access to your live progression telemetry so we can analyze where you are lacking and design a custom roadmap!` }]
       }
@@ -103,7 +103,7 @@ How shall we optimize your path today? You can converse with me directly, compil
       if (state.settings?.timetable && Array.isArray(state.settings.timetable) && state.settings.timetable.length > 0) {
         setUserTasks(state.settings.timetable);
       } else {
-        const localTasks = localStorage.getItem(`quantum_timetable_${uid}`) || localStorage.getItem(`quantum_timetable_${state.displayName || ''}`) || localStorage.getItem('quantum_timetable_default');
+        const localTasks = localStorage.getItem(`quantum_timetable_${uid}`) || (!isAuthenticatedUid(uid) ? (localStorage.getItem(`quantum_timetable_${state.displayName || ''}`) || localStorage.getItem('quantum_timetable_default')) : null);
         if (localTasks && localTasks !== "undefined") {
           try {
             setUserTasks(JSON.parse(localTasks));

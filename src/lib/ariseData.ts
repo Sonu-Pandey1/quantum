@@ -1,6 +1,7 @@
 import type { HunterGrade } from './progression';
 
-export type MuscleGroup = 'All' | 'Chest' | 'Back' | 'Shoulders' | 'Biceps' | 'Triceps' | 'Legs' | 'Abs' | 'Excluded';
+export type MuscleGroup = 'All' | 'Chest' | 'Back' | 'Shoulders' | 'Biceps' | 'Triceps' | 'Legs' | 'Abs' | 'Forearms' | 'Excluded';
+export type DietPreference = 'veg' | 'eggetarian' | 'non-veg';
 
 export interface AriseExercise {
   id: string;
@@ -10,7 +11,7 @@ export interface AriseExercise {
   equipment: 'gym' | 'home' | 'band';
   defaultSets: number;
   defaultReps: number;
-  cue: string;
+  cue?: string;
 }
 
 export interface AriseBodyProfile {
@@ -25,6 +26,7 @@ export interface AriseBodyProfile {
   activityLevel: 'Sedentary' | 'Lightly Active' | 'Moderately Active' | 'Very Active';
   equipment: 'Full gym' | 'Home / Dumbbells' | 'Bodyweight Only';
   workoutFrequency: number;
+  dietPreference: DietPreference;
 }
 
 export const DEFAULT_ARISE_PROFILE: AriseBodyProfile = {
@@ -39,68 +41,346 @@ export const DEFAULT_ARISE_PROFILE: AriseBodyProfile = {
   activityLevel: 'Moderately Active',
   equipment: 'Full gym',
   workoutFrequency: 5,
+  dietPreference: 'non-veg',
 };
 
-// Directly curated from the user's Arise Exercise Library screenshots
-export const ARISE_EXERCISES: AriseExercise[] = [
-  // ── Chest
-  { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Retract shoulder blades, lower bar to mid-chest under control.' },
-  { id: 'dumbbell-bench', name: 'Dumbbell Bench', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Keep elbows ~45 deg, full stretch at bottom.' },
-  { id: 'dumbbell-fly', name: 'Dumbbell Fly', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Soft elbow bend, open chest wide, squeeze at top.' },
-  { id: 'chest-press-machine', name: 'Chest Press Machine', muscleGroup: 'Chest', subTargets: 'Upper Chest', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Keep shoulders down against pad; explode smoothly.' },
-  { id: 'chest-fly-machine', name: 'Chest Fly Machine', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Lead with elbows together for peak chest contraction.' },
-  { id: 'cable-chest-press', name: 'Cable Chest Press', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Brace core in staggered stance; constant cable tension.' },
-  { id: 'push-up', name: 'Push Up', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'home', defaultSets: 3, defaultReps: 15, cue: 'Rigid plank line from head to heels, chest brushes floor.' },
-  { id: 'decline-push-up', name: 'Decline Push Up', muscleGroup: 'Chest', subTargets: 'Upper Chest', equipment: 'home', defaultSets: 3, defaultReps: 12, cue: 'Feet elevated on bench; shift load to upper pecs.' },
-  { id: 'cobra-push-up', name: 'Cobra Push Up', muscleGroup: 'Chest', subTargets: 'Lower Chest, Triceps', equipment: 'home', defaultSets: 3, defaultReps: 12, cue: 'Stay controlled on triceps/lower pec drive.' },
-  { id: 'clap-push-up', name: 'Clap Push Up', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'home', defaultSets: 3, defaultReps: 8, cue: 'Explosive plyometric push; absorb softly on hands.' },
-  { id: 'band-chest-press', name: 'Band Chest Press', muscleGroup: 'Chest', subTargets: 'Lower Chest, Upper Chest', equipment: 'band', defaultSets: 3, defaultReps: 15, cue: 'Anchor band behind back and press smoothly.' },
+type RawEx = [string, Exclude<MuscleGroup, 'All' | 'Excluded'>, string, 'gym' | 'home' | 'band', number, number, string?];
 
-  // ── Back
-  { id: 'lat-pulldown', name: 'Lat Pulldown', muscleGroup: 'Back', subTargets: 'Lats', equipment: 'gym', defaultSets: 3, defaultReps: 8, cue: 'Pull elbows down toward ribs, slight lean back.' },
-  { id: 'dumbbell-row', name: 'Dumbbell Row', muscleGroup: 'Back', subTargets: 'Lats, Mid Back', equipment: 'gym', defaultSets: 3, defaultReps: 8, cue: 'Drive dumbbell toward hip pocket; flat back.' },
-  { id: 't-bar-row', name: 'T-Bar Row Machine', muscleGroup: 'Back', subTargets: 'Back, Rear Shoulder', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Squeeze shoulder blades hard at top for 1s.' },
-  { id: 'cable-upright-row', name: 'Cable Upright Row', muscleGroup: 'Back', subTargets: 'Side Shoulder, Upper Back', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Lead elbows out cleanly to upper-chest height.' },
-  { id: 'cable-shrug', name: 'Cable Shrug', muscleGroup: 'Back', subTargets: 'Upper Back', equipment: 'gym', defaultSets: 3, defaultReps: 15, cue: 'Elevate traps straight up without rolling shoulders.' },
-  { id: 'chair-pull-up', name: 'Chair Pull Up', muscleGroup: 'Back', subTargets: 'Lats', equipment: 'home', defaultSets: 3, defaultReps: 10, cue: 'Pull chest toward bar with legs light for assistance.' },
-  { id: 'close-grip-band-row', name: 'Close Grip Band Row', muscleGroup: 'Back', subTargets: 'Lats', equipment: 'band', defaultSets: 3, defaultReps: 15, cue: 'Elbows graze ribs; pause on full contraction.' },
-  { id: 'inverted-row', name: 'Inverted Row', muscleGroup: 'Back', subTargets: 'Lats, Back Shoulder', equipment: 'home', defaultSets: 3, defaultReps: 12, cue: 'Body straight as a board, chest touches bar.' },
+const exList: RawEx[] = [
+  // ── Chest (34)
+  ['Assisted Dip', 'Chest', 'Lower Chest, Outer Tricep', 'gym', 3, 10, 'Lean slightly forward to shift load onto lower pecs.'],
+  ['Band Chest Fly', 'Chest', 'Lower Chest, Upper Chest', 'band', 3, 15],
+  ['Band Chest Press', 'Chest', 'Lower Chest, Upper Chest', 'band', 3, 15],
+  ['Bench Press', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 10, 'Retract shoulder blades, lower bar smoothly to mid-chest.'],
+  ['Cable Chest Press', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 12],
+  ['Cable Lying Chest Fly', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 12],
+  ['Chest Fly Machine', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 12],
+  ['Chest Press Machine', 'Chest', 'Upper Chest', 'gym', 3, 10],
+  ['Clap Push Up', 'Chest', 'Lower Chest, Upper Chest', 'home', 3, 8],
+  ['Close Grip Dumbbell Bench Press', 'Chest', 'Outer Tricep, Upper Chest', 'gym', 3, 10],
+  ['Cobra Push Up', 'Chest', 'Lower Chest, Triceps', 'home', 3, 12],
+  ['Decline Barbell Bench Press', 'Chest', 'Lower Chest', 'gym', 3, 10],
+  ['Decline Dumbbell Bench Press', 'Chest', 'Lower Chest', 'gym', 3, 10],
+  ['Decline Dumbbell Chest Fly', 'Chest', 'Lower Chest', 'gym', 3, 12],
+  ['Decline Push Up', 'Chest', 'Upper Chest', 'home', 3, 12],
+  ['Dumbbell Bench', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 10],
+  ['Dumbbell Fly', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 12],
+  ['EZ Bar Bench Press', 'Chest', 'Outer Tricep, Upper Chest', 'gym', 3, 10],
+  ['High Band Chest Press', 'Chest', 'Lower Chest', 'band', 3, 15],
+  ['High Cable Chest Fly', 'Chest', 'Lower Chest', 'gym', 3, 12],
+  ['Incline Bench', 'Chest', 'Upper Chest', 'gym', 3, 10],
+  ['Incline Chest Press Machine', 'Chest', 'Upper Chest', 'gym', 3, 10],
+  ['Incline Dumbbell Fly', 'Chest', 'Upper Chest', 'gym', 3, 12],
+  ['Incline Dumbbell Press', 'Chest', 'Upper Chest', 'gym', 3, 10],
+  ['Kneeling Cobra Push Up', 'Chest', 'Lower Chest, Upper Chest', 'home', 3, 12],
+  ['Kneeling Decline Push Up', 'Chest', 'Upper Chest', 'home', 3, 12],
+  ['Medium Cable Chest Fly', 'Chest', 'Lower Chest', 'gym', 3, 12],
+  ['One Arm Band Cross Body Chest Press', 'Chest', 'Lower Chest, Upper Chest', 'band', 3, 12],
+  ['One Arm Cable Chest Fly', 'Chest', 'Lower Chest', 'gym', 3, 12],
+  ['Push Up', 'Chest', 'Lower Chest, Upper Chest', 'home', 3, 15, 'Keep ribs braced and body in one rigid line.'],
+  ['Renegade Row', 'Chest', 'Lats, Lower Chest, Upper Chest', 'gym', 3, 10],
+  ['Shoulder Tap Push Up', 'Chest', 'Lower Chest, Upper Chest', 'home', 3, 12],
+  ['Smith Machine Bench Press', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 10],
+  ['Smith Machine Incline Bench Press', 'Chest', 'Upper Chest', 'gym', 3, 10],
+  ['Wide Grip Barbell Bench Press', 'Chest', 'Lower Chest, Upper Chest', 'gym', 3, 10],
 
-  // ── Shoulders
-  { id: 'db-shoulder-press', name: 'Dumbbell Shoulder Press', muscleGroup: 'Shoulders', subTargets: 'Front Shoulder', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Stack forearms vertical under dumbbells; avoid excess arch.' },
-  { id: 'front-raise', name: 'Front Raise', muscleGroup: 'Shoulders', subTargets: 'Front Shoulder', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Raise smoothly to eye level, lower slowly in 2s.' },
-  { id: 'seated-lateral-raise', name: 'Seated Lateral Raise', muscleGroup: 'Shoulders', subTargets: 'Side Shoulder', equipment: 'gym', defaultSets: 3, defaultReps: 15, cue: 'Lead with pinkies/elbows out; keep traps relaxed.' },
-  { id: 'seated-rear-lateral', name: 'Seated Rear Lateral Raise', muscleGroup: 'Shoulders', subTargets: 'Rear Shoulder', equipment: 'gym', defaultSets: 3, defaultReps: 15, cue: 'Hinge chest over knees and sweep arms out wide.' },
-  { id: 'shoulder-press-machine', name: 'Shoulder Press Machine', muscleGroup: 'Shoulders', subTargets: 'Front Shoulder', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Full smooth range without locking out elbows.' },
-  { id: 'kettlebell-halo', name: 'Kettlebell Halo', muscleGroup: 'Shoulders', subTargets: 'Front Shoulder, Mobility', equipment: 'home', defaultSets: 3, defaultReps: 12, cue: 'Tight ribs, slow clean circles around head.' },
+  // ── Back (44)
+  ['Around The World Superman Hold', 'Back', 'Lower Back', 'home', 3, 12],
+  ['Assisted Pull Up', 'Back', 'Lats', 'gym', 3, 10],
+  ['Back Extension Machine', 'Back', 'Lower Back', 'gym', 3, 12],
+  ['Band High Row', 'Back', 'Lats', 'band', 3, 15],
+  ['Band Lat Pulldown', 'Back', 'Lats', 'band', 3, 15],
+  ['Band Reverse Fly', 'Back', 'Back Shoulder, Upper Back', 'band', 3, 15],
+  ['Bent Over Row', 'Back', 'Lats', 'gym', 3, 10],
+  ['Cable Crossover Reverse Fly', 'Back', 'Back Shoulder, Upper Back', 'gym', 3, 12],
+  ['Cable Crossover Row', 'Back', 'Back Shoulder, Lats, Upper Back', 'gym', 3, 12],
+  ['Cable Row', 'Back', 'Lats', 'gym', 3, 12],
+  ['Cable Row With Lat Bar', 'Back', 'Lats', 'gym', 3, 12],
+  ['Cable Shrug', 'Back', 'Upper Back', 'gym', 3, 15],
+  ['Cable Upright Row', 'Back', 'Side Shoulder, Upper Back', 'gym', 3, 12],
+  ['Chair Pull Up', 'Back', 'Lats', 'home', 3, 10],
+  ['Close Grip Band High Row', 'Back', 'Lats', 'band', 3, 15],
+  ['Close Grip Band Row', 'Back', 'Lats', 'band', 3, 15],
+  ['Decline Barbell Pullover', 'Back', 'Lats, Lower Chest', 'gym', 3, 10],
+  ['Dumbbell High Shrug', 'Back', 'Upper Back', 'gym', 3, 15],
+  ['Dumbbell Pullover', 'Back', 'Lats', 'gym', 3, 12],
+  ['Dumbbell Romanian Deadlift', 'Back', 'Hamstrings, Lower Back', 'gym', 3, 10],
+  ['Dumbbell Row', 'Back', 'Lats', 'gym', 3, 8, 'Drive dumbbell to hip pocket with flat spine.'],
+  ['Dumbbell Stiff Legged Deadlift', 'Back', 'Hamstrings, Lower Back', 'gym', 3, 10],
+  ['Dumbbell Sumo Deadlift', 'Back', 'Glutes, Lower Back', 'gym', 3, 10],
+  ['EZ Bar Pullover', 'Back', 'Lats', 'gym', 3, 12],
+  ['EZ Bar Upright Row', 'Back', 'Side Shoulder, Upper Back', 'gym', 3, 12],
+  ['High Row Machine', 'Back', 'Lats', 'gym', 3, 10],
+  ['Incline Barbell Row', 'Back', 'Back Shoulder, Upper Back', 'gym', 3, 10],
+  ['Inverted Row', 'Back', 'Lats, Back Shoulder', 'home', 3, 12],
+  ['Lat Pulldown', 'Back', 'Lats', 'gym', 3, 8, 'Pull bar cleanly to upper collarbone, squeeze lats.'],
+  ['Lat Pulldown Machine', 'Back', 'Lats', 'gym', 3, 10],
+  ['Narrow Grip Pull Up', 'Back', 'Lats', 'home', 3, 8],
+  ['One Arm Cable Seated Row', 'Back', 'Lats', 'gym', 3, 12],
+  ['One Arm Lat Pulldown', 'Back', 'Lats', 'gym', 3, 12],
+  ['One Arm Twisting Cable Floor Row', 'Back', 'Lats', 'gym', 3, 12],
+  ['Pull Up', 'Back', 'Lats', 'home', 3, 8, 'Dead hang start, chest to bar without kipping.'],
+  ['Pull Up On Angled Bar', 'Back', 'Lats', 'home', 3, 8],
+  ['Push Up With Back Extension', 'Back', 'Lower Back, Lower Chest', 'home', 3, 10],
+  ['Reverse Fly Machine With Overhand Grip', 'Back', 'Back Shoulder, Upper Back', 'gym', 3, 15],
+  ['Reverse Fly Machine With Parallel Grip', 'Back', 'Back Shoulder, Upper Back', 'gym', 3, 15],
+  ['Rope Face Pull', 'Back', 'Back Shoulder, Upper Back', 'gym', 3, 15],
+  ['Rowing Ergometer', 'Back', 'Lats, Lower Back, Quads', 'gym', 1, 15],
+  ['Seated Good Morning', 'Back', 'Lower Back', 'gym', 3, 12],
+  ['Seated Row Machine', 'Back', 'Lats', 'gym', 3, 12],
+  ['Shrug', 'Back', 'Upper Back', 'gym', 3, 15],
+  ['Sliding Floor Pulldown', 'Back', 'Front Shoulder, Lats', 'home', 3, 12],
+  ['Smith Machine Shrug', 'Back', 'Upper Back', 'gym', 3, 15],
+  ['T-Bar Row', 'Back', 'Lats', 'gym', 3, 10],
+  ['T-Bar Row Machine', 'Back', 'Back Shoulder', 'gym', 3, 10],
+  ['Underhand Chair Inverted Row', 'Back', 'Lats', 'home', 3, 10],
+  ['V-Bar Lat Pulldown', 'Back', 'Lats', 'gym', 3, 10],
+  ['Wide Grip Barbell Upright Row', 'Back', 'Side Shoulder, Upper Back', 'gym', 3, 12],
 
-  // ── Biceps
-  { id: 'barbell-curl', name: 'Barbell Curl', muscleGroup: 'Biceps', subTargets: 'Short Head, Long Head', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Elbows pinned to sides, zero lower-back swing.' },
-  { id: 'hammer-curl', name: 'Hammer Curl', muscleGroup: 'Biceps', subTargets: 'Brachialis, Forearms', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Neutral thumb-up grip, controlled negative.' },
+  // ── Shoulders (28)
+  ['Arnold Press', 'Shoulders', 'Front Shoulder', 'gym', 3, 10],
+  ['Band Face Pull', 'Shoulders', 'Back Shoulder', 'band', 3, 15],
+  ['Barbell Front Raise', 'Shoulders', 'Front Shoulder', 'gym', 3, 12],
+  ['Barbell Shoulder Press', 'Shoulders', 'Front Shoulder', 'gym', 3, 8],
+  ['Bent Knee Inverted Row', 'Shoulders', 'Back Shoulder', 'home', 3, 12],
+  ['Cable Front Raise', 'Shoulders', 'Front Shoulder', 'gym', 3, 12],
+  ['Cable Lateral Raise', 'Shoulders', 'Side Shoulder', 'gym', 3, 15],
+  ['Cable Seated Rear Lateral Raise', 'Shoulders', 'Back Shoulder, Side Shoulder', 'gym', 3, 15],
+  ['Cable Shoulder Press', 'Shoulders', 'Front Shoulder', 'gym', 3, 10],
+  ['Chair Inverted Row', 'Shoulders', 'Back Shoulder', 'home', 3, 12],
+  ['Dumbbell Iron Cross', 'Shoulders', 'Front Shoulder, Glutes, Side Shoulder', 'gym', 3, 12],
+  ['Dumbbell Seesaw Press', 'Shoulders', 'Front Shoulder', 'gym', 3, 10],
+  ['Dumbbell Shoulder Press', 'Shoulders', 'Front Shoulder', 'gym', 3, 10, 'Stack wrists directly over elbows at eye level.'],
+  ['Front Raise', 'Shoulders', 'Front Shoulder', 'gym', 3, 12],
+  ['Incline Dumbbell Front Raise', 'Shoulders', 'Front Shoulder', 'gym', 3, 12],
+  ['Kettlebell Angled Press', 'Shoulders', 'Front Shoulder', 'home', 3, 10],
+  ['Kettlebell Halo', 'Shoulders', 'Front Shoulder, Mobility', 'home', 3, 12],
+  ['Kettlebell Seesaw Press', 'Shoulders', 'Front Shoulder', 'home', 3, 10],
+  ['Lateral Raise', 'Shoulders', 'Side Shoulder', 'gym', 3, 15, 'Lead gently with elbows out to shoulder height.'],
+  ['Lateral Raise Machine', 'Shoulders', 'Side Shoulder', 'gym', 3, 15],
+  ['One Arm Band Lateral Raise', 'Shoulders', 'Side Shoulder', 'band', 3, 15],
+  ['One Arm Cable Front Raise', 'Shoulders', 'Front Shoulder', 'gym', 3, 12],
+  ['One Arm Cable Lateral Raise', 'Shoulders', 'Side Shoulder', 'gym', 3, 15],
+  ['Reverse Push Up', 'Shoulders', 'Back Shoulder', 'home', 3, 12],
+  ['Reverse Push Up On Chair', 'Shoulders', 'Back Shoulder', 'home', 3, 12],
+  ['Seated Lateral Raise', 'Shoulders', 'Side Shoulder', 'gym', 3, 15],
+  ['Seated Rear Lateral Raise', 'Shoulders', 'Side Shoulder, Rear Delt', 'gym', 3, 15],
+  ['Shoulder Press Machine', 'Shoulders', 'Front Shoulder', 'gym', 3, 10],
+  ['Smith Machine Shoulder Press', 'Shoulders', 'Front Shoulder', 'gym', 3, 10],
 
-  // ── Triceps
-  { id: 'cable-push-down', name: 'Cable Push Down', muscleGroup: 'Triceps', subTargets: 'Outer Tricep', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Elbows locked at ribs; spread rope/bar at bottom.' },
-  { id: 'overhead-rope-ext', name: 'Leaning Overhead Rope Tricep Extension', muscleGroup: 'Triceps', subTargets: 'Lower & Upper Tricep', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Full overhead tricep stretch behind head.' },
-  { id: 'lying-db-tricep', name: 'Lying Dumbbell Tricep Extension', muscleGroup: 'Triceps', subTargets: 'Lower & Outer Tricep', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Hinge only at elbows beside temples.' },
-  { id: 'bench-dip', name: 'Bench Dip', muscleGroup: 'Triceps', subTargets: 'Outer Tricep', equipment: 'home', defaultSets: 3, defaultReps: 15, cue: 'Drop hips straight down beside bench.' },
-  { id: 'band-overhead-tricep', name: 'Band Overhead Tricep Extension', muscleGroup: 'Triceps', subTargets: 'Lower & Upper Tricep', equipment: 'band', defaultSets: 3, defaultReps: 15, cue: 'Keep upper arms vertical close to ears.' },
+  // ── Biceps (35)
+  ['Band Cross Chest Curl', 'Biceps', 'Outer Bicep', 'band', 3, 15],
+  ['Band Curl', 'Biceps', 'Outer Bicep', 'band', 3, 15],
+  ['Band Deep Curl', 'Biceps', 'Outer Bicep', 'band', 3, 15],
+  ['Band High Curl', 'Biceps', 'Inner Bicep', 'band', 3, 15],
+  ['Band Preacher Curl', 'Biceps', 'Inner Bicep', 'band', 3, 15],
+  ['Barbell Curl', 'Biceps', 'Outer Bicep', 'gym', 3, 10, 'Elbows pinned to ribs, zero lower-back momentum.'],
+  ['Barbell Drag Curl', 'Biceps', 'Outer Bicep', 'gym', 3, 10],
+  ['Barbell Preacher Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 10],
+  ['Barbell Reverse Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Battle Ropes', 'Biceps', 'Front Shoulder, Inner Bicep', 'gym', 3, 30],
+  ['Cable Curl With Curl Bar', 'Biceps', 'Inner Bicep', 'gym', 3, 12],
+  ['Cable Curl With Lat Bar', 'Biceps', 'Outer Bicep', 'gym', 3, 12],
+  ['Cable Rope Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Chin Up', 'Biceps', 'Inner Bicep, Lats, Outer Bicep', 'home', 3, 8],
+  ['Close Grip Lat Pulldown', 'Biceps', 'Inner Bicep, Lats, Outer Bicep', 'gym', 3, 10],
+  ['Cross Body Hammer Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Dumbbell Concentration Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 12],
+  ['Dumbbell Curl', 'Biceps', 'Outer Bicep', 'gym', 3, 10],
+  ['Dumbbell Reverse Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['EZ Bar Concentration Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 10],
+  ['EZ Bar Reverse Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Hammer Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 10, 'Neutral thumb-up grip, controlled 2s negative.'],
+  ['Incline Dumbbell Curl', 'Biceps', 'Outer Bicep', 'gym', 3, 10],
+  ['Incline Hammer Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Olympic Parallel Bar Hammer Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 10],
+  ['One Arm Cable Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 12],
+  ['Outer Dumbbell Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 12],
+  ['Plate Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Preacher Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 10],
+  ['Preacher Curl Machine', 'Biceps', 'Inner Bicep', 'gym', 3, 12],
+  ['Preacher Hammer Curl', 'Biceps', 'Inner Bicep, Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Prone Incline Barbell Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 10],
+  ['Smith Machine Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 10],
+  ['Wide Grip Barbell Curl', 'Biceps', 'Inner Bicep', 'gym', 3, 10],
+  ['Zottman Curl', 'Biceps', 'Outer Bicep, Outer Forearm', 'gym', 3, 12],
+  ['Zottman Preacher Curl', 'Biceps', 'Inner Bicep, Outer Bicep, Outer Forearm', 'gym', 3, 10],
 
-  // ── Legs
-  { id: 'single-leg-box-squat', name: 'Single Leg Box Squat', muscleGroup: 'Legs', subTargets: 'Glutes, Quads', equipment: 'home', defaultSets: 3, defaultReps: 10, cue: 'Sit slowly back to bench/box without collapsing knee inward.' },
-  { id: 'single-leg-db-dl', name: 'Single Leg Dumbbell Deadlift', muscleGroup: 'Legs', subTargets: 'Glutes, Hamstrings, Lower Back', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Hinge square hips back; slight soft bend in standing knee.' },
-  { id: 'seated-leg-curl', name: 'Seated Leg Curl Machine', muscleGroup: 'Legs', subTargets: 'Hamstrings', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Control the return eccentric for 2 seconds.' },
-  { id: 'reverse-hyper', name: 'Reverse Hyper', muscleGroup: 'Legs', subTargets: 'Glutes, Hamstrings', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Squeeze glutes cleanly at horizontal extension.' },
-  { id: 'narrow-squat', name: 'Narrow Squat', muscleGroup: 'Legs', subTargets: 'Glutes, Quads', equipment: 'home', defaultSets: 3, defaultReps: 15, cue: 'Heels rooted, upright torso, knees track over toes.' },
-  { id: 'recumbent-bike', name: 'Recumbent Bike Conditioning', muscleGroup: 'Legs', subTargets: 'Quads, Cardio', equipment: 'gym', defaultSets: 1, defaultReps: 15, cue: 'Steady Zone 2 / Sprint intervals (15 mins).' },
+  // ── Triceps (28)
+  ['Band Lying Tricep Extension', 'Triceps', 'Outer Tricep', 'band', 3, 15],
+  ['Band Overhead Tricep Extension', 'Triceps', 'Lower Tricep, Upper Tricep', 'band', 3, 15],
+  ['Band Tricep Kickback', 'Triceps', 'Lower Tricep, Outer Tricep', 'band', 3, 15],
+  ['Bench Dip', 'Triceps', 'Outer Tricep', 'home', 3, 15],
+  ['Bench Tricep Extension', 'Triceps', 'Upper Tricep', 'home', 3, 12],
+  ['Cable Push Down', 'Triceps', 'Outer Tricep', 'gym', 3, 12],
+  ['Cable Underhand Tricep Pushdown', 'Triceps', 'Lower Tricep', 'gym', 3, 12],
+  ['Chair Dip', 'Triceps', 'Lower Chest, Lower Tricep, Outer Tricep', 'home', 3, 12],
+  ['Chest Dip', 'Triceps', 'Lower Chest, Lower Tricep, Outer Tricep', 'gym', 3, 10],
+  ['Close Grip Barbell Bench Press', 'Triceps', 'Outer Tricep', 'gym', 3, 10],
+  ['Close Grip Push Up', 'Triceps', 'Outer Tricep', 'home', 3, 15],
+  ['Diamond Push Up', 'Triceps', 'Lower Tricep, Outer Tricep', 'home', 3, 12, 'Form diamond with thumbs/index fingers under sternum.'],
+  ['Dumbbell Overhead Tricep Extension', 'Triceps', 'Lower Tricep, Upper Tricep', 'gym', 3, 12],
+  ['Dumbbell Tricep Kickback', 'Triceps', 'Lower Tricep, Outer Tricep', 'gym', 3, 12],
+  ['Floor Tricep Dips', 'Triceps', 'Outer Tricep', 'home', 3, 15],
+  ['Forearm Push Up', 'Triceps', 'Outer Tricep', 'home', 3, 12],
+  ['Kneeling Cable Tricep Extension', 'Triceps', 'Upper Tricep', 'gym', 3, 12],
+  ['Kneeling Diamond Push Up', 'Triceps', 'Lower Tricep, Outer Tricep', 'home', 3, 15],
+  ['Leaning Overhead Rope Tricep Extension', 'Triceps', 'Lower Tricep, Upper Tricep', 'gym', 3, 12],
+  ['Lying Dumbbell Tricep Extension', 'Triceps', 'Lower Tricep, Outer Tricep', 'gym', 3, 10],
+  ['Lying Tricep Extension', 'Triceps', 'Outer Tricep', 'gym', 3, 10],
+  ['One Arm Band Leaning Overhead Extension', 'Triceps', 'Lower Tricep, Upper Tricep', 'band', 3, 15],
+  ['One Arm Cable Tricep Kickback', 'Triceps', 'Lower Tricep, Outer Tricep', 'gym', 3, 12],
+  ['One Arm Cable Underhand Extension', 'Triceps', 'Lower Tricep', 'gym', 3, 12],
+  ['One Arm Lying Dumbbell Tricep Extension', 'Triceps', 'Lower Tricep, Outer Tricep', 'gym', 3, 12],
+  ['One Arm Tricep Extension', 'Triceps', 'Lower Tricep, Upper Tricep', 'gym', 3, 12],
+  ['Overhead Rope Tricep Extension', 'Triceps', 'Lower Tricep, Upper Tricep', 'gym', 3, 12],
+  ['Rope Extension', 'Triceps', 'Lower Tricep, Outer Tricep', 'gym', 3, 12],
+  ['Tricep Extension Machine', 'Triceps', 'Lower Tricep, Outer Tricep', 'gym', 3, 12],
 
-  // ── Abs
-  { id: 'hanging-knee-tuck', name: 'Hanging Knee Tuck', muscleGroup: 'Abs', subTargets: 'Lower Abs', equipment: 'gym', defaultSets: 3, defaultReps: 12, cue: 'Curl pelvis up, avoid swinging body.' },
-  { id: 'hanging-leg-raise', name: 'Hanging Straight Leg Raise', muscleGroup: 'Abs', subTargets: 'Lower Abs', equipment: 'gym', defaultSets: 3, defaultReps: 10, cue: 'Pause at parallel; slow descent.' },
-  { id: 'rope-crunch', name: 'Rope Crunch', muscleGroup: 'Abs', subTargets: 'Upper Abs', equipment: 'gym', defaultSets: 3, defaultReps: 15, cue: 'Round thoracic spine toward knees using abs, not hip flexors.' },
-  { id: 'plank', name: 'Plank', muscleGroup: 'Abs', subTargets: 'Lower Abs, Upper Abs', equipment: 'home', defaultSets: 3, defaultReps: 45, cue: '45s hold — glutes squeezed, ribs braced.' },
-  { id: 'reverse-crunch', name: 'Reverse Crunch', muscleGroup: 'Abs', subTargets: 'Lower Abs', equipment: 'home', defaultSets: 3, defaultReps: 15, cue: 'Peel lower hips off floor smoothly.' },
-  { id: 'wipers', name: 'Floor Wipers', muscleGroup: 'Abs', subTargets: 'Obliques', equipment: 'home', defaultSets: 3, defaultReps: 14, cue: 'Keep upper back anchored as legs sweep side to side.' },
+  // ── Legs (49)
+  ['Band Calf Raise', 'Legs', 'Calves', 'band', 3, 20],
+  ['Band Hip Abduction', 'Legs', 'Outer Thigh', 'band', 3, 15],
+  ['Band Split Squat Over Band', 'Legs', 'Quads', 'band', 3, 12],
+  ['Band Squat Over Band', 'Legs', 'Glutes, Quads', 'band', 3, 15],
+  ['Band Squat Twist', 'Legs', 'Glutes, Obliques, Quads', 'band', 3, 12],
+  ['Barbell Forward Lunge', 'Legs', 'Quads', 'gym', 3, 10],
+  ['Barbell Glute Bridge', 'Legs', 'Glutes', 'gym', 3, 12],
+  ['Barbell Hip Thrust', 'Legs', 'Glutes', 'gym', 3, 10],
+  ['Barbell Split Squat', 'Legs', 'Quads', 'gym', 3, 10],
+  ['Barbell Split Squat On Bench', 'Legs', 'Quads', 'gym', 3, 10],
+  ['Barbell Sumo Deadlift', 'Legs', 'Glutes, Hamstrings, Lower Back', 'gym', 3, 8],
+  ['Bodyweight Squat', 'Legs', 'Glutes, Quads', 'home', 3, 15, 'Sit hips back to parallel, knees track over toes.'],
+  ['Cable Assisted Nordic Leg Curl', 'Legs', 'Glutes, Hamstrings', 'gym', 3, 8],
+  ['Cable Deadlift', 'Legs', 'Glutes', 'gym', 3, 12],
+  ['Cable Hip Abduction', 'Legs', 'Outer Thigh', 'gym', 3, 15],
+  ['Cable Hip Adduction', 'Legs', 'Inner Thigh', 'gym', 3, 15],
+  ['Cable Hip Extension', 'Legs', 'Glutes, Hamstrings', 'gym', 3, 15],
+  ['Calf Raise Machine', 'Legs', 'Calves', 'gym', 3, 15],
+  ['Chair Calf Raise', 'Legs', 'Calves', 'home', 3, 20],
+  ['Deadlift', 'Legs', 'Glutes, Hamstrings', 'gym', 3, 8, 'Brace lats tight, push the floor away symmetrically.'],
+  ['Dumbbell Backwards Lunge', 'Legs', 'Quads', 'gym', 3, 10],
+  ['Dumbbell Burpee', 'Legs', 'Glutes', 'gym', 3, 10],
+  ['Dumbbell Calf Raise', 'Legs', 'Calves', 'gym', 3, 15],
+  ['Dumbbell Goblet Squat', 'Legs', 'Glutes, Quads', 'gym', 3, 12],
+  ['Dumbbell Plie Squat', 'Legs', 'Glutes, Inner Thigh', 'gym', 3, 12],
+  ['Dumbbell Squat', 'Legs', 'Glutes, Quads', 'gym', 3, 12],
+  ['Elliptical Conditioning', 'Legs', 'Quads', 'gym', 1, 15],
+  ['Flutter Kick', 'Legs', 'Glutes, Hamstrings', 'home', 3, 20],
+  ['Front Foot Elevated Goblet Split Squat', 'Legs', 'Glutes', 'gym', 3, 10],
+  ['Front Squat', 'Legs', 'Quads', 'gym', 3, 8],
+  ['Front Squat With Crossed Arms', 'Legs', 'Quads', 'gym', 3, 8],
+  ['Glute Kickback Machine', 'Legs', 'Glutes', 'gym', 3, 12],
+  ['Hack Squat Machine', 'Legs', 'Glutes, Quads', 'gym', 3, 10],
+  ['Heel Touch Lateral Lunge', 'Legs', 'Glutes', 'home', 3, 12],
+  ['Hip Abduction Machine', 'Legs', 'Outer Thigh', 'gym', 3, 15],
+  ['Hip Adduction Machine', 'Legs', 'Inner Thigh', 'gym', 3, 15],
+  ['Hip Thrust', 'Legs', 'Glutes', 'gym', 3, 12],
+  ['Hyperextension', 'Legs', 'Glutes, Hamstrings, Lower Back', 'gym', 3, 12],
+  ['Jump Lunge', 'Legs', 'Glutes, Quads', 'home', 3, 12],
+  ['Jump Sprinter Lunge', 'Legs', 'Glutes', 'home', 3, 12],
+  ['Jump Squat', 'Legs', 'Glutes, Quads', 'home', 3, 12],
+  ['Leg Extension', 'Legs', 'Quads', 'gym', 3, 12],
+  ['Leg Press', 'Legs', 'Quads', 'gym', 3, 12],
+  ['Leg Press Calf Raise', 'Legs', 'Calves', 'gym', 3, 15],
+  ['Leg Press Machine', 'Legs', 'Quads', 'gym', 3, 12],
+  ['Low Bar Barbell Back Squat', 'Legs', 'Glutes, Hamstrings', 'gym', 3, 8],
+  ['Lying Leg Curl', 'Legs', 'Hamstrings', 'gym', 3, 12],
+  ['Mid Shin Stiff Legged Barbell Deadlift', 'Legs', 'Glutes, Hamstrings, Lower Back', 'gym', 3, 10],
+  ['Narrow Squat On Book', 'Legs', 'Glutes, Quads', 'home', 3, 15],
+  ['Recumbent Bike', 'Legs', 'Quads', 'gym', 1, 15],
+  ['Reverse Hyper', 'Legs', 'Glutes, Hamstrings', 'gym', 3, 12],
+  ['Seated Leg Curl Machine', 'Legs', 'Hamstrings', 'gym', 3, 12],
+  ['Single Leg Box Squat', 'Legs', 'Glutes, Quads', 'home', 3, 10],
+  ['Single Leg Dumbbell Deadlift', 'Legs', 'Glutes, Hamstrings, Lower Back', 'gym', 3, 10],
+  ['Single Leg Heel Touch Squat', 'Legs', 'Glutes', 'home', 3, 10],
+  ['Single Leg Squat', 'Legs', 'Glutes, Quads', 'home', 3, 8],
+  ['Single Leg Stability Ball Squat', 'Legs', 'Glutes, Quads', 'home', 3, 12],
+  ['Sled Push', 'Legs', 'Glutes, Quads', 'gym', 3, 20],
+  ['Smith Machine Calf Raise', 'Legs', 'Calves', 'gym', 3, 15],
+  ['Spiderman Burpee', 'Legs', 'Glutes, Outer Thigh, Upper Chest', 'home', 3, 10],
+  ['Spin Bike', 'Legs', 'Quads', 'gym', 1, 15],
+  ['Sprinter Lunge', 'Legs', 'Glutes', 'home', 3, 12],
+  ['Squat', 'Legs', 'Glutes, Quads', 'gym', 3, 10],
+  ['Stability Ball Leg Curl', 'Legs', 'Hamstrings', 'home', 3, 12],
+  ['Stepmill', 'Legs', 'Calves, Glutes, Quads', 'gym', 1, 15],
+  ['Stiff Legged Barbell Deadlift', 'Legs', 'Glutes, Hamstrings, Lower Back', 'gym', 3, 10],
+  ['Straight Leg Kickback', 'Legs', 'Glutes, Hamstrings', 'home', 3, 15],
+  ['Sumo Squat', 'Legs', 'Glutes, Quads', 'home', 3, 15],
+
+  // ── Abs (36)
+  ['Alternating Straight Leg Raise', 'Abs', 'Lower Abs', 'home', 3, 14],
+  ['Assisted Straight Leg Raise', 'Abs', 'Lower Abs', 'home', 3, 12],
+  ['Band Air Bike', 'Abs', 'Lower Abs, Obliques, Upper Abs', 'band', 3, 20],
+  ['Band Crunch', 'Abs', 'Upper Abs', 'band', 3, 15],
+  ['Band Overhead Side Bend', 'Abs', 'Obliques', 'band', 3, 15],
+  ['Band Reverse Crunch With Hip Raise', 'Abs', 'Lower Abs', 'band', 3, 15],
+  ['Band Twist', 'Abs', 'Obliques', 'band', 3, 16],
+  ['Cable Oblique Crunch', 'Abs', 'Obliques', 'gym', 3, 15],
+  ['Cable Seated Crunch', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Cable Side Bend', 'Abs', 'Obliques', 'gym', 3, 15],
+  ['Cable Twist', 'Abs', 'Obliques', 'gym', 3, 15],
+  ['Cocoon', 'Abs', 'Lower Abs, Upper Abs', 'home', 3, 15],
+  ['Crunch', 'Abs', 'Upper Abs', 'home', 3, 20],
+  ['Crunch Machine', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Decline Crunch', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Decline Twist', 'Abs', 'Obliques, Upper Abs', 'gym', 3, 16],
+  ['Elbow To Knee Crunch', 'Abs', 'Obliques', 'home', 3, 16],
+  ['Elbow To Knee Sit Up', 'Abs', 'Obliques', 'home', 3, 16],
+  ['Frog Crunch', 'Abs', 'Lower Abs, Upper Abs', 'home', 3, 15],
+  ['Hanging Knee Tuck', 'Abs', 'Lower Abs', 'gym', 3, 12],
+  ['Hanging Oblique Knee Tuck', 'Abs', 'Lower Abs, Obliques', 'gym', 3, 12],
+  ['Hanging Straight Leg Raise', 'Abs', 'Lower Abs', 'gym', 3, 10],
+  ['Incline Reverse Crunch', 'Abs', 'Lower Abs', 'gym', 3, 15],
+  ['Incline Straight Leg Raise', 'Abs', 'Lower Abs', 'gym', 3, 12],
+  ['Knee Tuck', 'Abs', 'Lower Abs', 'home', 3, 15],
+  ['Kneeling Band Crunch', 'Abs', 'Upper Abs', 'band', 3, 15],
+  ['Kneeling Cable Crunch', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Leg Raise', 'Abs', 'Lower Abs', 'home', 3, 15],
+  ['Lying Crunch Machine', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Oblique Crunch', 'Abs', 'Obliques', 'home', 3, 16],
+  ['Overhead Crunch Machine', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Parallel Bar Straight Leg Raise Hold', 'Abs', 'Lower Abs', 'gym', 3, 12],
+  ['Parallel Bar Twisting Leg Raise', 'Abs', 'Lower Abs, Obliques', 'gym', 3, 12],
+  ['Plank', 'Abs', 'Lower Abs, Upper Abs', 'home', 3, 45, 'Hold 45s with posterior pelvic tilt and braced core.'],
+  ['Reverse Crunch', 'Abs', 'Lower Abs', 'home', 3, 15],
+  ['Rope Crunch', 'Abs', 'Upper Abs', 'gym', 3, 15],
+  ['Straight Leg Raise To Knee Tuck', 'Abs', 'Lower Abs', 'home', 3, 12],
+  ['Straight Leg Raise To Knee Tuck On Bench', 'Abs', 'Lower Abs', 'home', 3, 12],
+  ['Straight Leg Raise With Hip Lift', 'Abs', 'Lower Abs', 'home', 3, 12],
+  ['Superman Push Up', 'Abs', 'Lats, Lower Abs, Upper Abs', 'home', 3, 10],
+  ['Weighted Decline Crunch', 'Abs', 'Upper Abs', 'gym', 3, 12],
+  ['Weighted Hanging Leg Raise To Knee Tuck', 'Abs', 'Lower Abs', 'gym', 3, 10],
+  ['Weighted Twisting Crunch', 'Abs', 'Lower Abs, Obliques, Upper Abs', 'gym', 3, 14],
+  ['Wipers', 'Abs', 'Obliques', 'home', 3, 14],
+
+  // ── Forearms / Excluded Defaults (4 from screenshot 21.02.24 (3))
+  ['Barbell Reverse Wrist Curl', 'Forearms', 'Outer Forearm', 'gym', 3, 15],
+  ['One Arm Dumbbell Reverse Wrist Curl', 'Forearms', 'Outer Forearm', 'gym', 3, 15],
+  ['One Arm Dumbbell Wrist Curl', 'Forearms', 'Inner Forearm', 'gym', 3, 15],
+  ['Seated Hammer Wrist Curl', 'Forearms', 'Outer Forearm', 'gym', 3, 15],
 ];
+
+export const DEFAULT_EXCLUDED_EXERCISE_IDS = [
+  'barbell-reverse-wrist-curl',
+  'one-arm-dumbbell-reverse-wrist-curl',
+  'one-arm-dumbbell-wrist-curl',
+  'seated-hammer-wrist-curl',
+];
+
+function toId(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+export const ARISE_EXERCISES: AriseExercise[] = exList.map(([name, muscleGroup, subTargets, equipment, defaultSets, defaultReps, cue]) => ({
+  id: toId(name),
+  name,
+  muscleGroup,
+  subTargets,
+  equipment,
+  defaultSets,
+  defaultReps,
+  cue: cue || `Controlled tempo, focus on ${subTargets}.`,
+}));
 
 export interface AriseProgramTemplate {
   id: string;
@@ -108,16 +388,16 @@ export interface AriseProgramTemplate {
   name: string;
   splitDesc: string;
   exerciseIds: string[];
+  isCustom?: boolean;
 }
 
-// Progressive Hunter Rank Training Splits (E-Rank -> S-Rank)
 export const ARISE_PROGRAMS: AriseProgramTemplate[] = [
   { id: 'e-pull', rank: 'E', name: 'Pull Strength Foundation', splitDesc: 'Lat Pulldown, Dumbbell Row, Barbell Curl, Hammer Curl', exerciseIds: ['lat-pulldown', 'dumbbell-row', 'barbell-curl', 'hammer-curl'] },
-  { id: 'd-push', rank: 'D', name: 'Push Power Foundation', splitDesc: 'Bench Press, Dumbbell Shoulder Press, Seated Lateral Raise, Cable Push Down', exerciseIds: ['bench-press', 'db-shoulder-press', 'seated-lateral-raise', 'cable-push-down'] },
-  { id: 'c-legs', rank: 'C', name: 'Lower Body Awakening', splitDesc: 'Single Leg Box Squat, Single Leg DB Deadlift, Seated Leg Curl, Hanging Knee Tuck', exerciseIds: ['single-leg-box-squat', 'single-leg-db-dl', 'seated-leg-curl', 'hanging-knee-tuck'] },
-  { id: 'b-upper', rank: 'B', name: 'Iron Upper Hypertrophy', splitDesc: 'Dumbbell Bench, T-Bar Row, Seated Rear Lateral Raise, Rope Crunch', exerciseIds: ['dumbbell-bench', 't-bar-row', 'seated-rear-lateral', 'rope-crunch'] },
-  { id: 'a-full', rank: 'A', name: 'Double Dungeon Full-Body', splitDesc: 'Bench Press, Lat Pulldown, Dumbbell Shoulder Press, Hammer Curl, Plank', exerciseIds: ['bench-press', 'lat-pulldown', 'db-shoulder-press', 'hammer-curl', 'plank'] },
-  { id: 's-adaptive', rank: 'S', name: 'Adaptive Fighter Physique', splitDesc: 'Push Up / Bench, Chair Pull Up, Single Leg Squat, Hanging Leg Raise, Reverse Hyper', exerciseIds: ['bench-press', 'inverted-row', 'single-leg-db-dl', 'hanging-leg-raise', 'reverse-hyper'] },
+  { id: 'd-push', rank: 'D', name: 'Push Power Foundation', splitDesc: 'Bench Press, Dumbbell Shoulder Press, Seated Lateral Raise, Cable Push Down', exerciseIds: ['bench-press', 'dumbbell-shoulder-press', 'seated-lateral-raise', 'cable-push-down'] },
+  { id: 'c-legs', rank: 'C', name: 'Lower Body Awakening', splitDesc: 'Squat, Deadlift, Leg Press, Hanging Knee Tuck', exerciseIds: ['squat', 'deadlift', 'leg-press', 'hanging-knee-tuck'] },
+  { id: 'b-upper', rank: 'B', name: 'Iron Upper Hypertrophy', splitDesc: 'Incline Dumbbell Press, T-Bar Row, Seated Rear Lateral Raise, Rope Crunch', exerciseIds: ['incline-dumbbell-press', 't-bar-row', 'seated-rear-lateral-raise', 'rope-crunch'] },
+  { id: 'a-full', rank: 'A', name: 'Double Dungeon Full-Body', splitDesc: 'Bench Press, Lat Pulldown, Dumbbell Shoulder Press, Hammer Curl, Plank', exerciseIds: ['bench-press', 'lat-pulldown', 'dumbbell-shoulder-press', 'hammer-curl', 'plank'] },
+  { id: 's-adaptive', rank: 'S', name: 'Adaptive Fighter Physique', splitDesc: 'Decline Barbell Bench Press, Pull Up, Single Leg Dumbbell Deadlift, Hanging Straight Leg Raise, Reverse Hyper', exerciseIds: ['decline-barbell-bench-press', 'pull-up', 'single-leg-dumbbell-deadlift', 'hanging-straight-leg-raise', 'reverse-hyper'] },
 ];
 
 export interface AriseDailyQuest {
@@ -127,6 +407,7 @@ export interface AriseDailyQuest {
   exercises: {
     id: string;
     name: string;
+    muscleGroup: Exclude<MuscleGroup, 'All' | 'Excluded'>;
     sets: number;
     repsPerSet: number;
     totalTargetReps: number;
@@ -143,12 +424,13 @@ export function buildAriseDailyQuest(
   hunterLevel: number,
   isRelaxMode: boolean,
   dayIndex: number,
-  excludedIds: string[] = []
+  excludedIds: string[] = DEFAULT_EXCLUDED_EXERCISE_IDS,
+  customPrograms: AriseProgramTemplate[] = []
 ): AriseDailyQuest {
-  const splitIdx = dayIndex % ARISE_PROGRAMS.length;
-  const tpl = ARISE_PROGRAMS[splitIdx];
+  const allPrograms = [...customPrograms, ...ARISE_PROGRAMS];
+  const splitIdx = ((dayIndex % allPrograms.length) + allPrograms.length) % allPrograms.length;
+  const tpl = allPrograms[splitIdx];
 
-  // Equipment filter: if home/bodyweight only, substitute gym exercises cleanly
   const isHomeOnly = profile.equipment !== 'Full gym';
   const excludedSet = new Set(excludedIds);
 
@@ -168,7 +450,6 @@ export function buildAriseDailyQuest(
       return ex;
     });
 
-  // Fallback if all exercises excluded
   const finalList = chosenExercises.length > 0
     ? chosenExercises
     : ARISE_EXERCISES.filter(e => !excludedSet.has(e.id)).slice(0, 4);
@@ -176,7 +457,7 @@ export function buildAriseDailyQuest(
   return {
     questTitle: isRelaxMode ? `${tpl.name} (Survival Floor)` : tpl.name,
     subtitle: isRelaxMode
-      ? 'Relax Mode active — reduced 2-set floor to protect recovery & streak'
+      ? 'Relax Mode active — 2-set survival floor to protect recovery & streak'
       : `Day ${dayIndex + 1} Quest · Scales with Level ${hunterLevel}`,
     dayNumber: dayIndex + 1,
     exercises: finalList.map(ex => {
@@ -184,10 +465,11 @@ export function buildAriseDailyQuest(
       return {
         id: ex.id,
         name: ex.name,
+        muscleGroup: ex.muscleGroup,
         sets: setCount,
         repsPerSet: reps,
         totalTargetReps: setCount * reps,
-        cue: ex.cue,
+        cue: ex.cue || ex.subTargets,
         subTargets: ex.subTargets,
       };
     }),
@@ -219,7 +501,6 @@ export function calculateNutritionTargets(profile: AriseBodyProfile): NutritionT
   const bmiCategory: NutritionTargets['bmiCategory'] =
     bmi < 18.5 ? 'Underweight' : bmi < 25 ? 'Normal' : bmi < 30 ? 'Overweight' : 'Obese';
 
-  // Mifflin-St Jeor BMR
   const bmr = (10 * w) + (6.25 * h) - (5 * age) + (profile.gender === 'Female' ? -161 : 5);
   const actMap: Record<AriseBodyProfile['activityLevel'], number> = {
     'Sedentary': 1.2,
@@ -236,7 +517,6 @@ export function calculateNutritionTargets(profile: AriseBodyProfile): NutritionT
 
   calories = Math.max(1400, calories);
 
-  // Target protein anchored toward lean/goal weight (~2.0g per kg of target weight)
   const refWeight = Math.min(w, Number(profile.targetWeightKg) || w);
   const proteinG = Math.round(Math.max(100, Math.min(240, refWeight * 2.1)));
   const fatG = Math.round(Math.max(45, (calories * 0.25) / 9));
@@ -267,10 +547,32 @@ export interface MealTemplateSlot {
   suggestion: string;
 }
 
-export const ARISE_MEAL_SLOTS: MealTemplateSlot[] = [
-  { id: 'meal-breakfast', slot: 'Morning Fuel', time: '07:45 AM', proteinFocus: '35-45g Protein', suggestion: 'Eggs / Paneer Bhurji / Whey Oats + Banana + Almonds' },
-  { id: 'meal-lunch', slot: 'Midday Plate', time: '01:00 PM', proteinFocus: '45-55g Protein', suggestion: 'Chicken / Soya / Dal-Paneer + Rice/Roti + Curd & Salad' },
-  { id: 'meal-pre', slot: 'Pre-Workout', time: '05:00 PM', proteinFocus: 'Light Carbs + Hydration', suggestion: 'Black Coffee / Banana / Toast + 500ml Electrolytes' },
-  { id: 'meal-post', slot: 'Post-Workout', time: '06:45 PM', proteinFocus: '30-40g Fast Protein', suggestion: 'Whey Isolate / 4 Egg Whites / Roasted Chana + Fruit' },
-  { id: 'meal-dinner', slot: 'Recovery Dinner', time: '08:30 PM', proteinFocus: '40g Protein · Light Carbs', suggestion: 'Grilled Fish/Tofu/Paneer + Sautéed Veggies + Clear Soup' },
-];
+export function getMealsForDiet(pref: DietPreference = 'non-veg'): MealTemplateSlot[] {
+  if (pref === 'veg') {
+    return [
+      { id: 'meal-breakfast', slot: 'Morning Fuel', time: '07:45 AM', proteinFocus: '35g Protein', suggestion: 'High-Protein Paneer Bhurji / Moong Chilla + Whey Oats + Almonds' },
+      { id: 'meal-lunch', slot: 'Midday Plate', time: '01:00 PM', proteinFocus: '45g Protein', suggestion: 'Soya Chunks / Rajma-Chole + Mixed Dal + 2 Rotis / Rice + Curd' },
+      { id: 'meal-pre', slot: 'Pre-Workout', time: '05:00 PM', proteinFocus: 'Clean Energy', suggestion: 'Black Coffee + Banana + Roasted Chana + 500ml Electrolytes' },
+      { id: 'meal-post', slot: 'Post-Workout', time: '06:45 PM', proteinFocus: '35g Fast Protein', suggestion: '1 Scoop Whey Isolate / Greek Curd + Sprouts Salad' },
+      { id: 'meal-dinner', slot: 'Recovery Dinner', time: '08:30 PM', proteinFocus: '40g Protein', suggestion: '150g Grilled Paneer / Tofu + Sautéed Veggies + Lentil Soup' },
+    ];
+  }
+  if (pref === 'eggetarian') {
+    return [
+      { id: 'meal-breakfast', slot: 'Morning Fuel', time: '07:45 AM', proteinFocus: '38g Protein', suggestion: '4 Whole/White Egg Omelette + 2 Multigrain Toast + Fruit' },
+      { id: 'meal-lunch', slot: 'Midday Plate', time: '01:00 PM', proteinFocus: '45g Protein', suggestion: 'Egg Curry / Paneer Bowl + Dal + Rice/Roti + Curd & Salad' },
+      { id: 'meal-pre', slot: 'Pre-Workout', time: '05:00 PM', proteinFocus: 'Clean Energy', suggestion: 'Black Coffee + Banana / Honey Toast + 500ml Electrolytes' },
+      { id: 'meal-post', slot: 'Post-Workout', time: '06:45 PM', proteinFocus: '35g Fast Protein', suggestion: 'Whey Isolate / 5 Boiled Egg Whites + Orange' },
+      { id: 'meal-dinner', slot: 'Recovery Dinner', time: '08:30 PM', proteinFocus: '40g Protein', suggestion: 'Grilled Paneer / Egg Bhurji + Stir-Fry Vegetables' },
+    ];
+  }
+  return [
+    { id: 'meal-breakfast', slot: 'Morning Fuel', time: '07:45 AM', proteinFocus: '40g Protein', suggestion: '3–4 Eggs + Whey Oats / Paneer Bhurji + Banana + Almonds' },
+    { id: 'meal-lunch', slot: 'Midday Plate', time: '01:00 PM', proteinFocus: '50g Protein', suggestion: '180g Chicken Breast / Fish + Dal + Rice/Roti + Curd & Salad' },
+    { id: 'meal-pre', slot: 'Pre-Workout', time: '05:00 PM', proteinFocus: 'Clean Energy', suggestion: 'Black Coffee + Banana / Toast + 500ml Electrolytes' },
+    { id: 'meal-post', slot: 'Post-Workout', time: '06:45 PM', proteinFocus: '35g Fast Protein', suggestion: 'Whey Isolate / 5 Egg Whites + Apple' },
+    { id: 'meal-dinner', slot: 'Recovery Dinner', time: '08:30 PM', proteinFocus: '45g Protein', suggestion: 'Grilled Chicken / Fish / Paneer + Sautéed Veggies + Clear Soup' },
+  ];
+}
+
+export const ARISE_MEAL_SLOTS = getMealsForDiet('non-veg');

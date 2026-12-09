@@ -7,6 +7,7 @@ import { twMerge } from 'tailwind-merge';
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
 import { clearSharedDefaultStorageKeys } from '../lib/utils';
+import { notifier } from '../lib/notifications';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -203,6 +204,7 @@ function ProfileDropdown({
               onClose();
               if (supabase) {
                 clearSharedDefaultStorageKeys();
+                notifier.clearHistory();
                 localStorage.removeItem('quantum_last_auth_uid');
                 await supabase.auth.signOut();
                 window.location.reload();

@@ -18,13 +18,13 @@ export function AIPilotWidget() {
 
     setLoading(true);
     try {
-      const uidKey = Object.keys(localStorage).find(k => k.startsWith('quantum_buffs_'));
-      const userId = uidKey ? uidKey.replace('quantum_buffs_', '') : 'default';
+      const userId = state.userId || 'default';
 
-      const prompt = `Auto-schedule an ideal day for me focusing on my lowest pillar levels (Study: Lv ${state.level.Study}, Health: Lv ${state.level.Health}, Finance: Lv ${state.level.Finance}, Mind: Lv ${state.level.Mind}). Include a 1-hour study block, a 45-min gym block, and a focus mind block.`;
+      const prompt = `Auto-schedule an ideal day for my ${state.userTrack} track focusing on my lowest pillar levels (Study: Lv ${state.level.Study}, Body: Lv ${state.level.Health}, Finance: Lv ${state.level.Finance}, Mind: Lv ${state.level.Mind}, Comms: Lv ${state.level.Comms || 1}). Include a focus study/skill block, an Arise body workout, a comms drill, and a mind reset.`;
 
       const result = await parseAICommand(prompt, {
         displayName: state.displayName,
+        userTrack: state.userTrack,
         archetype: state.archetype,
         levels: state.level,
         goals: state.goals.join(', ')

@@ -13,8 +13,8 @@ import { generateBioMissions, isApiKeyConfigured } from '../lib/aiService';
 import { getLocalDateString, getPreviousLocalDateString, buildExecutionLogId } from '../lib/utils';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { ResponsiveContainer, ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { AriseBodyModule } from '../components/AriseBodyModule';
-import type { AriseBodyProfile } from '../lib/ariseData';
+import { AriseBodyModule, type AriseDailyCloudState, type AriseLastWeightEntry } from '../components/AriseBodyModule';
+import type { AriseBodyProfile, AriseProgramTemplate } from '../lib/ariseData';
 
 // ─── TYPES ─────────────────────────────────────────────────────────────
 export type BioCategory = 'workout' | 'hydration' | 'sleep' | 'mass' | 'nutrition' | 'protocol';
@@ -480,14 +480,60 @@ export function TheLab() {
     return () => window.removeEventListener('quantum_energy_mode_changed', syncRelax);
   }, [uid]);
 
-  const handleSaveAriseProfile = async (nextProf: AriseBodyProfile, extra?: { excludedExerciseIds?: string[] }) => {
+  const handleSaveAriseProfile = async (
+    nextProf: AriseBodyProfile,
+    extra?: string[] | { excludedExerciseIds?: string[] }
+  ) => {
+    const resolvedExcluded = Array.isArray(extra) ? extra : extra?.excludedExerciseIds;
     await updateProfile({
       settings: {
         ...(state.settings || {}),
         ariseProfile: nextProf,
-        ...(extra?.excludedExerciseIds !== undefined ? { ariseExcludedExercises: extra.excludedExerciseIds } : {}),
+        ...(resolvedExcluded !== undefined ? { ariseExcludedExercises: resolvedExcluded } : {}),
       },
     });
+  };
+
+  const handleSyncAriseState = async (patch: {
+    ariseDailyState?: AriseDailyCloudState;
+    ariseCompletedDates?: string[];
+    ariseLastWeights?: Record<string, AriseLastWeightEntry>;
+    ariseCustomPrograms?: AriseProgramTemplate[];
+    ariseExcludedExercises?: string[];
+    ariseStats?: { totalAriseWorkouts: number; totalVolumeKg: number };
+  }) => {
+    try {
+      await updateProfile({
+        settings: {
+          ...(state.settings || {}),
+          ...patch,
+        },
+      });
+    } catch (err) {
+      console.warn('[Arise] cloud sync warning:', err);
+    }
+  };
+
+  const handleQuickWaterCup = async (litersAdded: number) => {
+    const nextW = Number((bioStats.waterLiters + litersAdded).toFixed(2));
+    updateSyncedBio({ waterLiters: nextW });
+    const newEntry: BioLedgerEntry = {
+      id: `water-${Date.now()}`,
+      title: 'Quick Hydration (+250ml Cup)',
+      category: 'hydration',
+      value: litersAdded,
+      unit: 'L',
+      date: todayDateStr,
+      xpAwarded: 5,
+    };
+    const nextList = [newEntry, ...entries];
+    setEntries(nextList);
+    persistLedgerToProfile(nextList);
+    await addXp('Health', 'Hydration: +250ml Cup', 5);
+    if (nextW >= metrics.waterGoalL) {
+      syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
+    }
+    toast.success(`💧 +250ml logged (${nextW.toFixed(2)}L / ${metrics.waterGoalL}L)`);
   };
 
   const handleCompleteAriseQuest = async (payload: {
@@ -495,9 +541,10 @@ export function TheLab() {
     durationMins: number;
     setsCompleted: number;
     totalSets: number;
+    totalVolumeKg?: number;
     xpAward: number;
   }) => {
-    const { questTitle, durationMins, setsCompleted, totalSets, xpAward } = payload;
+    const { questTitle, durationMins, setsCompleted, totalSets, totalVolumeKg = 0, xpAward } = payload;
     await addXp('Health', `Arise Quest: ${questTitle}`, xpAward);
 
     const nextEntry: BioLedgerEntry = {
@@ -506,7 +553,7 @@ export function TheLab() {
       category: 'workout',
       value: durationMins,
       unit: 'mins',
-      notes: `${setsCompleted}/${totalSets} sets cleared`,
+      notes: `${setsCompleted}/${totalSets} sets cleared${totalVolumeKg > 0 ? ` · ${totalVolumeKg.toLocaleString()} kg volume` : ''}`,
       date: todayDateStr,
       xpAwarded: xpAward,
     };
@@ -992,9 +1039,21 @@ export function TheLab() {
           savedProfile={state.settings?.ariseProfile}
           savedExcludedIds={Array.isArray(state.settings?.ariseExcludedExercises) ? state.settings.ariseExcludedExercises : []}
           savedQuestCount={metrics.workoutCount}
+          savedDailyState={state.settings?.ariseDailyState}
+          savedCompletedDates={Array.isArray(state.settings?.ariseCompletedDates) ? state.settings.ariseCompletedDates : []}
+          savedLastWeights={state.settings?.ariseLastWeights || {}}
+          savedCustomPrograms={Array.isArray(state.settings?.ariseCustomPrograms) ? state.settings.ariseCustomPrograms : []}
+          savedAriseStats={state.settings?.ariseStats}
+          savedBioWaterLiters={bioStats.waterLiters}
+          savedWeightHistory={entries
+            .filter(e => e.category === 'mass' && Number(e.value) > 0)
+            .map(e => ({ date: e.date, weightKg: Number(e.value) }))
+            .reverse()}
+          onSyncAriseState={handleSyncAriseState}
           onSaveProfile={handleSaveAriseProfile}
           onCompleteQuest={handleCompleteAriseQuest}
           onLogNutritionCheck={handleLogAriseNutrition}
+          onQuickWaterCup={handleQuickWaterCup}
         />
       )}
 

@@ -30,6 +30,11 @@ export function Header({
   const [isMuted, setIsMuted] = useState(() => audio.isAudioMuted());
 
   useEffect(() => {
+    notifier.setUserScope(state.userId);
+    setNotifHistory(notifier.getHistory());
+  }, [state.userId]);
+
+  useEffect(() => {
     const syncHistory = () => setNotifHistory(notifier.getHistory());
     window.addEventListener('quantum_notification_added', syncHistory);
     return () => window.removeEventListener('quantum_notification_added', syncHistory);

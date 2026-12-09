@@ -8,15 +8,34 @@ import { getTrackConfig, type TrackCommsScenario } from '../lib/trackConfig';
 import { audio } from '../lib/audio';
 import { getLocalDateString } from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
+import { callGemini, isApiKeyConfigured } from '../lib/aiService';
 import toast from 'react-hot-toast';
+
+export interface CommsRehearsalEntry {
+  id: string;
+  date: string;
+  title: string;
+  framework: string;
+  wpm: number;
+  fillerCount: number;
+  wordCount: number;
+  durationSec: number;
+  transcript: string;
+}
 
 const FILLER_WORDS = ['um', 'uh', 'like', 'basically', 'you know', 'actually', 'sort of', 'literally'];
 
 export function CommsDojo() {
-  const { state, addXp } = useProgression();
+  const { state, addXp, updateProfile } = useProgression();
   const trackCfg = getTrackConfig(state.userTrack);
   const uid = state.userId || state.displayName || 'operator';
   const todayStr = getLocalDateString();
+  const [rewriting, setRewriting] = useState(false);
+  const [aiRewrite, setAiRewrite] = useState<string>('');
+  const historyList: CommsRehearsalEntry[] = useMemo(
+    () => (Array.isArray(state.settings?.commsHistory) ? state.settings.commsHistory : []),
+    [state.settings?.commsHistory]
+  );
 
   const [dojoMode, setDojoMode] = useState<'speaking' | 'presentation'>('speaking');
   const [selectedScenario, setSelectedScenario] = useState<TrackCommsScenario>(
@@ -126,6 +145,54 @@ export function CommsDojo() {
     return { wordCount, fillerCount, foundFillers, wpm };
   }, [transcript, elapsedSec]);
 
+  const handleRewriteWithAI = async () => {
+    if (!transcript.trim()) {
+      toast.error('Speak or type a rough answer above first before requesting AI coaching rewrite.');
+      return;
+    }
+    setRewriting(true);
+    try {
+      if (isApiKeyConfigured()) {
+        const improved = await callGemini(
+          `Scenario: ${selectedScenario.title} (${selectedScenario.framework} framework).\nUser raw speech:\n"${transcript}"\n\nRewrite this cleanly in crisp executive language (3-4 punchy sentences), remove all filler words, and list 1 concrete delivery tip.`,
+          'You are an executive communication coach. Be concise and sharp.'
+        );
+        setAiRewrite(improved.trim());
+        toast.success('AI Coach Rewrite ready!');
+      } else {
+        // Offline deterministic cleanup fallback
+        const cleaned = transcript
+          .replace(/\b(um|uh|like|basically|you know|actually|sort of|literally)\b/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        setAiRewrite(
+          `[${selectedScenario.framework} Polished Draft]: ${cleaned}\n\nTip: Pause 0.5s instead of filler words and open directly with your headline takeaway.`
+        );
+        toast('Filler-free rewrite generated (add Gemini API key for full AI polish)', { icon: '✨' });
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'AI rewrite failed');
+    } finally {
+      setRewriting(false);
+    }
+  };
+
+  const persistRehearsal = async (entry: CommsRehearsalEntry) => {
+    const nextHistory = [entry, ...historyList].slice(0, 30);
+    const prevDrills = Number(state.settings?.commsStats?.totalDrills || historyList.length || 0);
+    try {
+      await updateProfile({
+        settings: {
+          ...(state.settings || {}),
+          commsHistory: nextHistory,
+          commsStats: { totalDrills: prevDrills + 1 },
+        },
+      });
+    } catch (err) {
+      console.warn('[CommsDojo] history sync warning:', err);
+    }
+  };
+
   const handleCompleteSpeakingDrill = async () => {
     if (submitting) return;
     const wordsOk = speechMetrics.wordCount >= 12;
@@ -140,11 +207,23 @@ export function CommsDojo() {
     try {
       const ratio = Math.min(1, Math.max(0.4, elapsedSec / Math.max(30, durationTarget)));
       const xpAward = Math.max(15, Math.round(40 * ratio));
+      await persistRehearsal({
+        id: `comms-${Date.now()}`,
+        date: todayStr,
+        title: selectedScenario.title,
+        framework: selectedScenario.framework,
+        wpm: speechMetrics.wpm,
+        fillerCount: speechMetrics.fillerCount,
+        wordCount: speechMetrics.wordCount,
+        durationSec: elapsedSec,
+        transcript: transcript.trim().slice(0, 500),
+      });
       await addXp('Comms', `Speaking Drill (${selectedScenario.framework}): ${selectedScenario.title}`, xpAward);
       syncHabitFromExternal(uid, /comm|pitch|speak|voice|lecture|present|standup/i, todayStr, 'Comms');
       toast.success(`🎙️ Drill Logged! +${xpAward} Comms XP (${speechMetrics.wordCount} words · ${elapsedSec}s)`);
       audio.playSuccess();
       setTranscript('');
+      setAiRewrite('');
       setElapsedSec(0);
     } finally {
       setSubmitting(false);
@@ -160,6 +239,18 @@ export function CommsDojo() {
     setSubmitting(true);
     try {
       const xpAward = 45;
+      const summary = `${outline.hook.trim()} -> ${outline.point1.trim()}`;
+      await persistRehearsal({
+        id: `keynote-${Date.now()}`,
+        date: todayStr,
+        title: `Keynote: ${outline.hook.trim().slice(0, 40)}`,
+        framework: 'Presentation',
+        wpm: 0,
+        fillerCount: 0,
+        wordCount: summary.split(/\s+/).length,
+        durationSec: 0,
+        transcript: summary.slice(0, 500),
+      });
       await addXp('Comms', `Presentation Outline: ${outline.hook.trim().slice(0, 40)}`, xpAward);
       syncHabitFromExternal(uid, /comm|pitch|speak|voice|lecture|present|standup/i, todayStr, 'Comms');
       toast.success(`🎯 Keynote Structure Logged! +${xpAward} Comms XP`);
@@ -345,15 +436,34 @@ export function CommsDojo() {
               <span className="text-xs text-textMuted">
                 Tip: {selectedScenario.tips[0]}
               </span>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleCompleteSpeakingDrill}
-                className="px-5 py-3 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-black font-black text-xs uppercase tracking-wider flex items-center gap-2 transition-all"
-              >
-                <CheckCircle2 size={16} /> Complete Drill (+Comms XP)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={rewriting || !transcript.trim()}
+                  onClick={handleRewriteWithAI}
+                  className="px-4 py-3 rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/30 text-purple-300 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <Sparkles size={14} /> {rewriting ? 'Polishing...' : 'AI Coach Rewrite'}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleCompleteSpeakingDrill}
+                  className="px-5 py-3 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-black font-black text-xs uppercase tracking-wider flex items-center gap-2 transition-all"
+                >
+                  <CheckCircle2 size={16} /> Complete Drill (+Comms XP)
+                </button>
+              </div>
             </div>
+
+            {aiRewrite && (
+              <div className="p-4 rounded-2xl bg-purple-500/10 border border-purple-500/30 space-y-1.5">
+                <div className="text-[10px] font-black uppercase tracking-widest text-purple-300 flex items-center gap-1.5">
+                  <Sparkles size={12} /> Coach Rewrite &amp; Critique
+                </div>
+                <p className="text-xs text-textMain whitespace-pre-line leading-relaxed">{aiRewrite}</p>
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -436,6 +546,37 @@ export function CommsDojo() {
           >
             <Award size={16} /> Log Presentation Blueprint (+45 Comms XP)
           </button>
+        </div>
+      )}
+
+      {/* Rehearsal History */}
+      {historyList.length > 0 && (
+        <div className="glass-panel p-5 rounded-3xl border border-white/10 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-black uppercase tracking-widest text-textMuted flex items-center gap-1.5">
+              <Clock size={14} className="text-cyan-400" /> Recent Speaking Rehearsals ({historyList.length})
+            </h4>
+            <span className="text-[10px] text-emerald-400 font-bold uppercase">Cloud Synced</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {historyList.slice(0, 6).map(item => (
+              <div key={item.id} className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-black uppercase">
+                  <span className="text-cyan-300">{item.framework}</span>
+                  <span className="text-textMuted">{item.date}</span>
+                </div>
+                <p className="text-xs font-bold text-textMain truncate">{item.title}</p>
+                <div className="flex items-center gap-3 text-[10px] font-mono text-textMuted">
+                  {item.wpm > 0 && <span>{item.wpm} WPM</span>}
+                  <span>{item.wordCount} words</span>
+                  <span>{item.fillerCount} fillers</span>
+                </div>
+                {item.transcript && (
+                  <p className="text-[11px] text-textMuted line-clamp-2 italic">"{item.transcript}"</p>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

@@ -10,7 +10,26 @@ export interface NotificationLog {
 
 class NotificationService {
   private granted = false;
-  private readonly HISTORY_KEY = 'quantum_notifications_history';
+  private activeScope = 'default';
+  private readonly HISTORY_PREFIX = 'quantum_notifications_';
+
+  private getHistoryKey(): string {
+    return this.activeScope === 'default'
+      ? 'quantum_notifications_history'
+      : `${this.HISTORY_PREFIX}${this.activeScope}`;
+  }
+
+  public setUserScope(uid?: string | null): void {
+    const clean = uid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uid)
+      ? uid
+      : 'default';
+    if (this.activeScope !== clean) {
+      this.activeScope = clean;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('quantum_notification_added'));
+      }
+    }
+  }
 
   constructor() {
     if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -53,7 +72,7 @@ class NotificationService {
   public getHistory(): NotificationLog[] {
     if (typeof window === 'undefined') return [];
     try {
-      const raw = localStorage.getItem(this.HISTORY_KEY);
+      const raw = localStorage.getItem(this.getHistoryKey());
       if (raw) return JSON.parse(raw);
     } catch {}
     return [];
@@ -62,7 +81,8 @@ class NotificationService {
   public clearHistory(): void {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.removeItem(this.HISTORY_KEY);
+      localStorage.removeItem(this.getHistoryKey());
+      localStorage.removeItem('quantum_notifications_history');
     } catch {}
   }
 
@@ -90,7 +110,7 @@ class NotificationService {
         },
         ...history.slice(0, 29), // keep latest 30
       ];
-      localStorage.setItem(this.HISTORY_KEY, JSON.stringify(updated));
+      localStorage.setItem(this.getHistoryKey(), JSON.stringify(updated));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('quantum_notification_added', { detail: updated[0] }));
       }

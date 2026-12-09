@@ -9,6 +9,7 @@ import {
   buildExecutionLogId,
   normalizeExecutionTaskId,
   appendLocalActivityLog,
+  isAuthenticatedUid,
 } from './utils';
 import { syncHabitFromExternal } from './autoSync';
 import type { Pillar } from '../hooks/useProgression';
@@ -127,7 +128,7 @@ export async function parseAICommand(
 Your job is to parse natural language user commands (text or voice transcripts) and generate structured execution payloads that directly automate actions across the entire app.
 
 Supported Action Capabilities:
-1. 'ADD_TIMETABLE_TASKS': Schedule blocks, deep work, gym, study, meditation (name, start_time "HH:MM", duration_minutes, pillar 'Study'|'Health'|'Finance'|'Mind', task_target 'High'|'Medium'|'Low', day_of_week 0=Sun..6=Sat).
+1. 'ADD_TIMETABLE_TASKS': Schedule blocks, deep work, gym, study, meditation, comms drills (name, start_time "HH:MM", duration_minutes, pillar 'Study'|'Health'|'Finance'|'Mind'|'Comms', task_target 'High'|'Medium'|'Low', day_of_week 0=Sun..6=Sat).
 2. 'CLEAR_TIMETABLE_TASKS': Clear/wipe today's or all scheduled execution blocks.
 3. 'DELETE_TIMETABLE_TASK': Delete a specific execution block by name/title.
 4. 'GENERATE_SCHEDULE': Auto-generate a complete balanced daily schedule.
@@ -140,7 +141,7 @@ Supported Action Capabilities:
 11. 'LOG_BODY_WEIGHT': Log today's weight measurement in kg.
 12. 'LOG_FINANCIAL_INVESTMENT': Log an investment or education expense into Vault.
 13. 'ADD_PRACTICE_QUESTION': Create an interactive coding challenge for The Arena.
-14. 'UPDATE_PROFILE_SETTINGS': Change theme ('emerald','purple','gold','quantum','rose','amber','cyan','orange','indigo'), change display name, set/add/remove goals, change archetype ('Technical Elite','Wealth Architect','Vitality Vanguard'), or adjust baseline.
+14. 'UPDATE_PROFILE_SETTINGS': Change theme ('emerald','purple','gold','quantum','rose','amber','cyan','orange','indigo'), change display name, set/add/remove goals, switch userTrack ('developer'|'teacher'|'normal'), or adjust baseline.
 15. 'NAVIGATE_VIEW': Navigate to 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'|'lab'|'analytics'|'ai_counsel'.
 16. 'SET_ENERGY_MODE': When the user expresses low energy, fatigue, illness, sickness, burnout, or requests relax/survival mode ("I feel weak", "switch to relax mode", "I'm sick today", "activate survival mode", "take it easy", "turn on relax mode", or "back to normal / high energy"). Values: 'optimal'|'normal'|'low'|'survival'|'relax'.
 17. 'COMPLETE_TIMETABLE_TASK': When the user says they completed, executed, or finished a timetable execution block or routine ("done morning routine", "completed deep work", "finished gym", "mark timetable done", "check off current block").
@@ -153,19 +154,19 @@ You MUST return ONLY a valid JSON object matching this TypeScript interface:
 interface AIExecutionResult {
   actionType: string;
   message: string; // Punchy 1-2 sentence confirmation or advice message in Markdown.
-  timetableTasks?: Array<{ name: string; start_time: string; duration_minutes: number; pillar: 'Study'|'Health'|'Finance'|'Mind'; task_target: 'High'|'Medium'|'Low'; day_of_week?: number; }>;
+  timetableTasks?: Array<{ name: string; start_time: string; duration_minutes: number; pillar: 'Study'|'Health'|'Finance'|'Mind'|'Comms'; task_target: 'High'|'Medium'|'Low'; day_of_week?: number; }>;
   clearTimetable?: { day_of_week?: number | 'all'; };
   deleteTimetableTask?: { task_name: string; day_of_week?: number; };
-  todos?: Array<{ title: string; pillar?: 'Study'|'Health'|'Finance'|'Mind'; priority?: 'High'|'Medium'|'Low'; day_of_week?: number; time?: string; recurrence?: 'daily'|'weekly'|'monthly'|'one-off'; }>;
+  todos?: Array<{ title: string; pillar?: 'Study'|'Health'|'Finance'|'Mind'|'Comms'; priority?: 'High'|'Medium'|'Low'; day_of_week?: number; time?: string; recurrence?: 'daily'|'weekly'|'monthly'|'one-off'; }>;
   completeTodo?: { todo_title: string; };
   deleteTodo?: { todo_title: string; };
   habits?: Array<{ action: 'add'|'remove'; title: string; icon?: string; }>;
   completeHabit?: { habit_title: string; };
   weightGoal?: number | string;
   logWeight?: number;
-  investment?: { title: string; amount: number; pillar: 'Study'|'Health'|'Finance'|'Mind'; type: 'course'|'tool'|'health'|'asset'; };
-  practiceQuestion?: { category: 'ABAP'|'Pattern'|'Logic'|'HR'; difficulty: 'Easy'|'Medium'|'Hard'; title: string; description: string; logic: string; hint: string; xpFirstSolve: number; correctAnswer?: string; pseudoCode?: string; };
-  settings?: { theme?: string; displayName?: string; goals?: string[]; archetype?: string; baselineLevel?: number; };
+  investment?: { title: string; amount: number; pillar: 'Study'|'Health'|'Finance'|'Mind'|'Comms'; type: 'course'|'tool'|'health'|'asset'; };
+  practiceQuestion?: { category: 'ABAP'|'Pattern'|'Logic'|'HR'|'Pedagogy'|'Everyday'; difficulty: 'Easy'|'Medium'|'Hard'; title: string; description: string; logic: string; hint: string; xpFirstSolve: number; correctAnswer?: string; pseudoCode?: string; };
+  settings?: { theme?: string; displayName?: string; goals?: string[]; userTrack?: 'developer'|'teacher'|'normal'; archetype?: string; baselineLevel?: number; };
   navigationView?: 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control';
   setEnergyMode?: 'optimal'|'normal'|'low'|'survival'|'relax';
   completeTimetableTask?: { task_name: string; };
@@ -250,7 +251,9 @@ export async function executeAIResult(
       executedDetails.push(`Cleared timetable for day ${dayNum}`);
     }
     localStorage.setItem(`quantum_timetable_${userId}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_timetable_default`, JSON.stringify(updated));
+    if (!isAuthenticatedUid(userId)) {
+      localStorage.setItem(`quantum_timetable_default`, JSON.stringify(updated));
+    }
   }
 
   // 3. Delete Specific Timetable Task
@@ -262,7 +265,9 @@ export async function executeAIResult(
       return !title.includes(nameMatch);
     });
     localStorage.setItem(`quantum_timetable_${userId}`, JSON.stringify(updated));
-    localStorage.setItem(`quantum_timetable_default`, JSON.stringify(updated));
+    if (!isAuthenticatedUid(userId)) {
+      localStorage.setItem(`quantum_timetable_default`, JSON.stringify(updated));
+    }
     executedDetails.push(`Removed timetable block: "${result.deleteTimetableTask.task_name}"`);
   }
 
@@ -289,7 +294,7 @@ export async function executeAIResult(
       start_time: t.start_time || '09:00',
       duration_minutes: t.duration_minutes || 45,
       pillar: t.pillar || 'Study',
-      category: (t.pillar === 'Health' ? 'gym' : t.pillar === 'Study' ? 'study' : t.pillar === 'Finance' ? 'work' : 'mind') as any,
+      category: (t.pillar === 'Health' ? 'gym' : t.pillar === 'Study' ? 'study' : t.pillar === 'Finance' ? 'work' : t.pillar === 'Comms' ? 'comms' : 'mind') as any,
       task_target: t.task_target || 'Medium',
       day_of_week: t.day_of_week !== undefined ? t.day_of_week : todayDow,
       dayOfWeek: t.day_of_week !== undefined ? t.day_of_week : todayDow,
@@ -307,7 +312,9 @@ export async function executeAIResult(
     const existing = JSON.parse(localStorage.getItem(`quantum_timetable_${userId}`) || '[]');
     const merged = [...existing, ...tasksToAdd];
     localStorage.setItem(`quantum_timetable_${userId}`, JSON.stringify(merged));
-    localStorage.setItem(`quantum_timetable_default`, JSON.stringify(merged));
+    if (!isAuthenticatedUid(userId)) {
+      localStorage.setItem(`quantum_timetable_default`, JSON.stringify(merged));
+    }
 
     executedDetails.push(`Programmed ${tasksToAdd.length} timetable task(s)`);
   }

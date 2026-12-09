@@ -15,6 +15,7 @@ import toast from 'react-hot-toast';
 import { EngineCard } from '../components/EngineCard';
 import { AIMentorWidget } from '../components/AIMentorWidget';
 import { type BioMission } from '../lib/bioProtocols';
+import { getTrackConfig } from '../lib/trackConfig';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
 import {
   getLocalDateString,
@@ -989,7 +990,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         }
       } catch {}
     }
-    return DEFAULT_HABITS;
+    return getTrackConfig(state.userTrack).habits.map(h => ({ ...h }));
   });
 
   // Hydrate habits, habitLogs, xpLocks & daily bonus lock from Supabase for seamless cross-device sync

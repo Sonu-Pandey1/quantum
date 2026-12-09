@@ -20,6 +20,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
     weightKg: 75,
     targetWeightKg: 70,
     goal: 'Build Muscle' as 'Lose Fat' | 'Build Muscle' | 'Recomp' | 'Maintain',
+    dietPreference: 'non-veg' as 'veg' | 'eggetarian' | 'non-veg',
     goals: [] as string[],
   });
   const [isSaving, setIsSaving] = useState(false);
@@ -73,6 +74,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
       weightKg: Number(formData.weightKg) || 75,
       targetWeightKg: Number(formData.targetWeightKg) || 70,
       goal: formData.goal,
+      dietPreference: formData.dietPreference,
       fitnessLevel: existingSettings.ariseProfile?.fitnessLevel || 'Intermediate',
       activityLevel: existingSettings.ariseProfile?.activityLevel || 'Moderately Active',
       equipment: existingSettings.ariseProfile?.equipment || 'Full gym',
@@ -239,6 +241,32 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
                         }`}
                       >
                         {g}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1.5 text-[10px] font-black text-textMuted uppercase tracking-wider mb-2">
+                    <Sparkles size={12} className="text-cyan-400" /> Diet Preference
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      { id: 'veg', label: 'Vegetarian' },
+                      { id: 'eggetarian', label: 'Eggetarian' },
+                      { id: 'non-veg', label: 'Non-Veg' },
+                    ] as const).map(d => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => setFormData({ ...formData, dietPreference: d.id })}
+                        className={`py-2 rounded-xl border text-xs font-bold transition-all ${
+                          formData.dietPreference === d.id
+                            ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
+                            : 'bg-white/5 border-white/10 text-textMuted hover:border-white/25'
+                        }`}
+                      >
+                        {d.label}
                       </button>
                     ))}
                   </div>

@@ -106,7 +106,7 @@ export function isApiKeyConfigured(): boolean {
 /**
  * Helper to call the direct Gemini REST API with multi-model fallback.
  */
-async function callGemini(prompt: string, systemInstruction?: string, jsonMode: boolean = false): Promise<string> {
+export async function callGemini(prompt: string, systemInstruction?: string, jsonMode: boolean = false): Promise<string> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error('Neural API Key not configured. Please input your Gemini API Key in the System tab.');

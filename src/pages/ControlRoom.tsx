@@ -11,7 +11,7 @@ import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
 import { cn, isAuthenticatedUid } from '../lib/utils';
 import { useProgression, type Pillar } from '../hooks/useProgression';
-import { TRACK_CONFIGS, type UserTrack } from '../lib/trackConfig';
+import { TRACK_CONFIGS, getTrackConfig, type UserTrack } from '../lib/trackConfig';
 import { getGeminiApiKey, setGeminiApiKey, testGeminiApiKey } from '../lib/aiService';
 
 interface TimetableTask {
@@ -57,14 +57,6 @@ interface TodoItem {
   xpAwardedDates?: string[];
   recurrence?: 'daily' | 'weekly' | 'monthly' | 'one-off';
 }
-
-const defaultTasks: TimetableTask[] = [
-  { id: 1, start: '06:00', end: '07:00', title: 'Morning Routine & Movement', statusMsg: 'System Initialization...', icon: 'Sun' },
-  { id: 2, start: '09:00', end: '12:00', title: 'Deep Work Block 1', statusMsg: 'Maximum Focus...', icon: 'Briefcase' },
-  { id: 3, start: '13:00', end: '17:00', title: 'Deep Work Block 2 & Communications', statusMsg: 'Executing Objectives...', icon: 'Activity' },
-  { id: 4, start: '18:00', end: '20:00', title: 'Skill Development', statusMsg: 'Learning & Growth...', icon: 'Book' },
-  { id: 5, start: '20:00', end: '22:00', title: 'Decompression & Review', statusMsg: 'Recovery Protocol...', icon: 'Moon' },
-];
 
 const defaultHabits: HabitTask[] = [
   { id: 1, title: 'Read 10 Pages', icon: 'Book' },
@@ -142,7 +134,18 @@ export function ControlRoom() {
         }
       }
     }
-    return defaultTasks;
+    return getTrackConfig(state.userTrack).timetable.map((t, i) => ({
+      id: i + 1,
+      start: t.start,
+      end: t.end,
+      title: t.title,
+      statusMsg: `${t.pillar} Protocol Block`,
+      icon: 'Zap',
+      pillar: t.pillar,
+      category: t.pillar,
+      task_target: 'Medium',
+      xp: t.xp,
+    }));
   });
   const [habits, setHabits]       = useState<HabitTask[]>(defaultHabits);
   const [roadmap, setRoadmap]     = useState<RoadmapPhase[]>(defaultRoadmap);

@@ -13,14 +13,14 @@ import {
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-export type TaskCategory = 'gym' | 'study' | 'work' | 'mind' | 'other';
+export type TaskCategory = 'gym' | 'study' | 'work' | 'mind' | 'comms' | 'other';
 export type DayOfWeek = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0=Sun, 1=Mon … 6=Sat
 
 export interface TimetableTask {
   id: string;
   user_id: string;
   name: string;
-  pillar: 'Study' | 'Health' | 'Finance' | 'Mind';
+  pillar: 'Study' | 'Health' | 'Finance' | 'Mind' | 'Comms';
   category: TaskCategory;
   duration_minutes: number;
   day_of_week: DayOfWeek;
@@ -58,11 +58,12 @@ export interface TimetableBadge {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-export const PILLAR_FOR_CATEGORY: Record<TaskCategory, 'Study' | 'Health' | 'Finance' | 'Mind'> = {
+export const PILLAR_FOR_CATEGORY: Record<TaskCategory, 'Study' | 'Health' | 'Finance' | 'Mind' | 'Comms'> = {
   gym:   'Health',
   study: 'Study',
   work:  'Finance',
   mind:  'Mind',
+  comms: 'Comms',
   other: 'Mind',
 };
 
@@ -384,7 +385,7 @@ export function useTimetable(userId: string | null, settingsTimetable?: any[]) {
   // ── Toggle task completion ─────────────────────────────────────────────────
   const toggleCompletion = useCallback(async (
     taskId: string,
-    claimXpFn?: (taskId: string, pillar: 'Study' | 'Health' | 'Finance' | 'Mind', label: string, baseAmount: number) => Promise<any>
+    claimXpFn?: (taskId: string, pillar: 'Study' | 'Health' | 'Finance' | 'Mind' | 'Comms', label: string, baseAmount: number) => Promise<any>
   ) => {
     const stringTaskId = String(taskId);
     const existing = completions.find(c => String(c.task_id) === stringTaskId && c.date === today);

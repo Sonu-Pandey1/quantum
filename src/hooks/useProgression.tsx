@@ -390,6 +390,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
         // Auto-reconciliation: award any milestone badges already earned based on current DB XP, Level, Streak
         const dbTotalLvl = calculateLevel(dbTotalXp, dbBaselineLevel);
+        const ariseStats = (dbSettings?.ariseStats || {}) as { totalAriseWorkouts?: number; totalVolumeKg?: number };
+        const commsCount = Array.isArray(dbSettings?.commsHistory)
+          ? Math.max(dbSettings.commsHistory.length, Number(dbSettings?.commsStats?.totalDrills || 0))
+          : Number(dbSettings?.commsStats?.totalDrills || 0);
         const reconcileOpts = {
           totalXp: dbTotalXp,
           newTotalXp: dbTotalXp,
@@ -397,6 +401,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           newLevel: dbTotalLvl,
           streak: dbStreak,
           actionType: 'reconcile_load',
+          totalAriseWorkouts: Number(ariseStats.totalAriseWorkouts || 0),
+          totalVolumeKg: Number(ariseStats.totalVolumeKg || 0),
+          totalCommsDrills: commsCount,
         };
         const qualifiedBadges = BADGES.filter(b => checkBadgeTriggers(b.id, reconcileOpts));
         const newBadgeIds = qualifiedBadges.map(b => b.id).filter(id => !badgeIds.includes(id));
@@ -664,6 +671,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       }
 
       // ── Badge auto-award (Deduplicated Single-Claim) ───────────────────────────
+      const liveAriseStats = (settingsRef.current?.ariseStats || {}) as { totalAriseWorkouts?: number; totalVolumeKg?: number };
+      const liveCommsCount = Array.isArray(settingsRef.current?.commsHistory)
+        ? Math.max(settingsRef.current.commsHistory.length, Number(settingsRef.current?.commsStats?.totalDrills || 0))
+        : Number(settingsRef.current?.commsStats?.totalDrills || 0);
       const badgeOpts = {
         totalXp: currentTotalXp,
         newTotalXp,
@@ -671,6 +682,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         newLevel: newTotalLevel,
         streak: currentStreak,
         actionType,
+        totalAriseWorkouts: Number(liveAriseStats.totalAriseWorkouts || 0),
+        totalVolumeKg: Number(liveAriseStats.totalVolumeKg || 0),
+        totalCommsDrills: liveCommsCount,
       };
       const currentEarnedBadges = earnedBadgeIdsRef.current || [];
       const newlyEarned = BADGES.filter(b => !currentEarnedBadges.includes(b.id) && checkBadgeTriggers(b.id, badgeOpts));
@@ -1951,6 +1965,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           }
 
           const currentEarned = earnedBadgeIdsRef.current || [];
+          const recAriseStats = (settingsRef.current?.ariseStats || {}) as { totalAriseWorkouts?: number; totalVolumeKg?: number };
+          const recCommsCount = Array.isArray(settingsRef.current?.commsHistory)
+            ? Math.max(settingsRef.current.commsHistory.length, Number(settingsRef.current?.commsStats?.totalDrills || 0))
+            : Number(settingsRef.current?.commsStats?.totalDrills || 0);
           const reconcileBadges = BADGES.filter(
             b => !currentEarned.includes(b.id) && checkBadgeTriggers(b.id, {
               totalXp: currentTotal,
@@ -1959,6 +1977,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               newLevel,
               streak: reconciledStreak,
               actionType: 'reconcile_audit',
+              totalAriseWorkouts: Number(recAriseStats.totalAriseWorkouts || 0),
+              totalVolumeKg: Number(recAriseStats.totalVolumeKg || 0),
+              totalCommsDrills: recCommsCount,
             })
           );
           if (reconcileBadges.length > 0) {

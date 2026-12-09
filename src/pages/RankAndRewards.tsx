@@ -75,22 +75,22 @@ export function RankAndRewards() {
   };
 
   useEffect(() => {
-    // Load cached AI report if present
-    const cached = localStorage.getItem(`quantum_rank_ai_report_${state.displayName || 'Agent'}`);
+    // Load cached AI report scoped by userId
+    const cached = localStorage.getItem(`quantum_rank_ai_report_${state.userId || state.displayName || 'Agent'}`);
     if (cached) setAiReport(cached);
-  }, [state.displayName]);
+  }, [state.userId, state.displayName]);
 
   const triggerRankAI = async () => {
     try {
       setAiLoading(true);
       const report = await generateRankCalibrationInsights(
-        state.archetype,
+        `${state.userTrack} Track (${state.archetype})`,
         state.totalLevel,
         state.baselineLevel || 0,
         state.goals.join(', ')
       );
       setAiReport(report);
-      localStorage.setItem(`quantum_rank_ai_report_${state.displayName || 'Agent'}`, report);
+      localStorage.setItem(`quantum_rank_ai_report_${state.userId || state.displayName || 'Agent'}`, report);
       import('react-hot-toast').then(({ default: toast }) => {
         toast.success('Dossier compiled successfully.', {
           style: {

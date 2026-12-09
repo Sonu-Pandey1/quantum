@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Brain, Heart, DollarSign, Sparkles, TrendingUp, AlertCircle, RefreshCw, Copy, Check } from 'lucide-react';
+import { Brain, Heart, DollarSign, Sparkles, TrendingUp, AlertCircle, RefreshCw, Copy, Check, Mic } from 'lucide-react';
 import { useProgression } from '../hooks/useProgression';
 import { isApiKeyConfigured, generateStrategyReport } from '../lib/aiService';
 import toast from 'react-hot-toast';
@@ -9,11 +9,12 @@ export function AIPillarDiagnostic() {
   const [report, setReport] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const cacheKey = `quantum_pillar_report_${state.userId || state.displayName || 'Agent'}`;
 
   useEffect(() => {
-    const cached = localStorage.getItem(`quantum_pillar_report_${state.displayName || 'Agent'}`);
+    const cached = localStorage.getItem(cacheKey);
     if (cached) setReport(cached);
-  }, [state.displayName]);
+  }, [cacheKey]);
 
   const handleGenerateReport = async () => {
     if (!isApiKeyConfigured()) {
@@ -35,7 +36,7 @@ export function AIPillarDiagnostic() {
       });
 
       setReport(generated);
-      localStorage.setItem(`quantum_pillar_report_${state.displayName || 'Agent'}`, generated);
+      localStorage.setItem(cacheKey, generated);
       toast.success('AI Pillar Diagnostic synthesized successfully!', { icon: '📊' });
     } catch (e: any) {
       console.error('Failed generating pillar report:', e);
@@ -52,12 +53,13 @@ export function AIPillarDiagnostic() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Find bottleneck pillar
+  // Find bottleneck pillar across all 5 pillars
   const pillarLevels = [
-    { key: 'Study', label: 'Study (Coding & Skills)', level: state.level.Study, icon: Brain, color: 'text-blue-400' },
-    { key: 'Health', label: 'Health (Fitness & Energy)', level: state.level.Health, icon: Heart, color: 'text-emerald-400' },
-    { key: 'Finance', label: 'Finance (Vault & Growth)', level: state.level.Finance, icon: DollarSign, color: 'text-amber-400' },
+    { key: 'Study', label: 'Study (Skills & Mastery)', level: state.level.Study, icon: Brain, color: 'text-blue-400' },
+    { key: 'Health', label: 'Body (Arise Training & Sleep)', level: state.level.Health, icon: Heart, color: 'text-emerald-400' },
+    { key: 'Finance', label: 'Finance (Vault & Runway)', level: state.level.Finance, icon: DollarSign, color: 'text-amber-400' },
     { key: 'Mind', label: 'Mind (Focus & Discipline)', level: state.level.Mind, icon: Sparkles, color: 'text-purple-400' },
+    { key: 'Comms', label: 'Comms (Speaking & Pitch)', level: state.level.Comms || 1, icon: Mic, color: 'text-cyan-400' },
   ];
 
   const sortedPillars = [...pillarLevels].sort((a, b) => a.level - b.level);

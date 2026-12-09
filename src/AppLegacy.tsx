@@ -3,7 +3,6 @@ import { clearSharedDefaultStorageKeys } from './lib/utils';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { BentoGrid } from './components/BentoGrid';
 import { CommandDeck } from './pages/CommandDeck';
 import { ParticleBackground } from './components/ParticleBackground';
 import { supabase } from './lib/supabaseClient';
@@ -201,21 +200,6 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
             >
               <CommandDeck onNavigate={(view: string) => setCurrentView(view === 'logic' || view === 'dojo' ? 'practice' : view)} />
             </motion.div>
-          ) : currentView === 'bento' ? (
-            <motion.div 
-              key="bento"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              className="flex-1 min-h-0 flex flex-col overflow-hidden"
-            >
-              <BentoGrid 
-                onNavigateToLogic={() => setCurrentView('practice')} 
-                onNavigate={(view: string) => setCurrentView(view === 'logic' || view === 'dojo' ? 'practice' : view)}
-                isPortfolioMode={isPortfolioMode}
-              />
-            </motion.div>
           ) : currentView === 'practice' ? (
             <motion.div 
               key="practice"
@@ -399,7 +383,7 @@ function AppContainer() {
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '');
-      const validViews = ['dashboard', 'bento', 'practice', 'control_room', 'analytics', 'engagement', 'vault', 'lab', 'strategic_control', 'ai_counsel', 'rank', 'thoughts', 'videos', 'reels', 'targets'];
+      const validViews = ['dashboard', 'practice', 'control_room', 'analytics', 'engagement', 'vault', 'lab', 'strategic_control', 'ai_counsel', 'rank', 'thoughts', 'videos', 'reels', 'targets'];
       if (hash && (validViews.includes(hash) || hash === 'logic' || hash === 'dojo' || hash === 'goals')) {
         setCurrentView(hash === 'logic' || hash === 'dojo' ? 'practice' : hash === 'reels' ? 'videos' : hash === 'goals' ? 'targets' : hash);
       }

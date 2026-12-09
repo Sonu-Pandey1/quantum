@@ -11,6 +11,7 @@ import toast from 'react-hot-toast';
 import { getLocalDateString } from '../lib/utils';
 import { supabase } from '../lib/supabaseClient';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
+import { computeBudget503020 } from '../lib/vaultMath';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 
 export interface LedgerEntry {
@@ -18,6 +19,7 @@ export interface LedgerEntry {
   title: string;
   amount: number;
   type: 'investment' | 'income' | 'expense' | 'asset';
+  spendKind?: 'need' | 'want';
   pillar: Pillar;
   date: string;
 }
@@ -28,6 +30,24 @@ export function Vault() {
   const { state, addXp, updateProfile } = useProgression();
   const { xp, level, displayName } = state;
   const uid = state.userId || displayName || 'operator';
+  const [currency, setCurrency] = useState<'₹' | '$' | '€'>(() => {
+    const saved = state.settings?.currencySymbol || localStorage.getItem(`quantum_currency_${uid}`);
+    return saved === '$' || saved === '€' || saved === '₹' ? saved : '₹';
+  });
+
+  useEffect(() => {
+    const s = state.settings?.currencySymbol;
+    if (s === '$' || s === '€' || s === '₹') setCurrency(s);
+  }, [state.settings?.currencySymbol]);
+
+  const handleCurrencyChange = (nextCur: '₹' | '$' | '€') => {
+    audio.playClick();
+    setCurrency(nextCur);
+    localStorage.setItem(`quantum_currency_${uid}`, nextCur);
+    if (state.displayName) {
+      void updateProfile({ settings: { currencySymbol: nextCur } });
+    }
+  };
 
   // ── Financial Ledger State (Zero Fake Entries — Synced with Supabase) ──
   const storageKey = `quantum_vault_ledger_${uid}`;
@@ -226,7 +246,10 @@ export function Vault() {
   const [mTitle, setMTitle] = useState('');
   const [mAmount, setMAmount] = useState('');
   const [mType, setMType] = useState<'investment' | 'income' | 'expense' | 'asset'>('investment');
+  const [mSpendKind, setMSpendKind] = useState<'need' | 'want'>('need');
   const [mPillar, setMPillar] = useState<Pillar>('Finance');
+
+  const budget503020 = useMemo(() => computeBudget503020(entries), [entries]);
 
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -244,6 +267,7 @@ export function Vault() {
       title: mTitle.trim(),
       amount: val,
       type: mType,
+      ...(mType === 'expense' ? { spendKind: mSpendKind } : {}),
       pillar: mPillar,
       date: dateStr,
     };
@@ -341,16 +365,33 @@ export function Vault() {
           </div>
         </div>
 
-        <button
-          onClick={() => {
-            audio.playClick();
-            setIsModalOpen(true);
-          }}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-yellow-500 text-black font-black text-xs uppercase tracking-wider hover:scale-105 transition-all shadow-[0_0_15px_rgba(234,179,8,0.3)] self-start sm:self-auto"
-        >
-          <Plus size={16} />
-          <span>Log Transaction</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="flex items-center gap-1 bg-black/40 border border-white/10 p-1 rounded-xl">
+            {(['₹', '$', '€'] as const).map(c => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => handleCurrencyChange(c)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all ${
+                  currency === c ? 'bg-yellow-500 text-black' : 'text-textMuted hover:text-white'
+                }`}
+                title={`Switch currency to ${c}`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => {
+              audio.playClick();
+              setIsModalOpen(true);
+            }}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-yellow-500 text-black font-black text-xs uppercase tracking-wider hover:scale-105 transition-all shadow-[0_0_15px_rgba(234,179,8,0.3)]"
+          >
+            <Plus size={16} />
+            <span>Log Transaction</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -370,7 +411,7 @@ export function Vault() {
             </div>
             <div className="flex items-baseline space-x-2">
               <span className="text-3xl md:text-5xl font-black text-textMain tracking-tighter">
-                ₹{financials.netWorth.toLocaleString()}
+                {currency}{financials.netWorth.toLocaleString()}
               </span>
             </div>
             <div className="mt-6 flex items-center justify-between">
@@ -399,7 +440,7 @@ export function Vault() {
               <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest">Liquid Reserves</span>
             </div>
             <div>
-              <p className="text-2xl font-black text-textMain">₹{financials.cashReserve.toLocaleString()}</p>
+              <p className="text-2xl font-black text-textMain">{currency}{financials.cashReserve.toLocaleString()}</p>
               <p className="text-[10px] text-textMuted mt-1">Cash flow balance (Income - Expenses)</p>
             </div>
           </motion.div>
@@ -415,7 +456,7 @@ export function Vault() {
               <span className="text-[10px] font-bold text-blue-400 uppercase tracking-widest">Invested Capital</span>
             </div>
             <div>
-              <p className="text-2xl font-black text-textMain">₹{financials.totalInvestments.toLocaleString()}</p>
+              <p className="text-2xl font-black text-textMain">{currency}{financials.totalInvestments.toLocaleString()}</p>
               <p className="text-[10px] text-textMuted mt-1">Cumulative skill & financial investments</p>
             </div>
           </motion.div>
@@ -428,9 +469,9 @@ export function Vault() {
                 <BarChart3 size={20} />
               </div>
               <div>
-                <h3 className="text-xs font-black text-textMain uppercase tracking-wider">Emergency Runway &amp; 50/30/20 Health</h3>
+                <h3 className="text-xs font-black text-textMain uppercase tracking-wider">Emergency Runway &amp; 50/30/20 Rule</h3>
                 <p className="text-[10px] text-textMuted">
-                  Spend: <span className="text-textMain font-bold">{financials.expenseRatioPct}%</span> · Savings/Invest: <span className="text-emerald-400 font-bold">{financials.savingsRate}%</span> (Target 20%+)
+                  Needs: <span className="text-amber-300 font-bold">{budget503020.needsPct}%</span> (50%) · Wants: <span className="text-rose-300 font-bold">{budget503020.wantsPct}%</span> (30%) · Save: <span className="text-emerald-400 font-bold">{budget503020.savingsPct}%</span> (20%+)
                 </p>
               </div>
             </div>
@@ -442,15 +483,15 @@ export function Vault() {
               </div>
               <div>
                 <span className="text-[9px] text-emerald-400 font-bold uppercase block">Income</span>
-                <span className="text-sm font-black text-textMain">₹{financials.totalIncome.toLocaleString()}</span>
+                <span className="text-sm font-black text-textMain">{currency}{financials.totalIncome.toLocaleString()}</span>
               </div>
               <div>
                 <span className="text-[9px] text-red-400 font-bold uppercase block">Expenses</span>
-                <span className="text-sm font-black text-textMain">₹{financials.totalExpenses.toLocaleString()}</span>
+                <span className="text-sm font-black text-textMain">{currency}{financials.totalExpenses.toLocaleString()}</span>
               </div>
               <div>
                 <span className="text-[9px] text-blue-400 font-bold uppercase block">Assets</span>
-                <span className="text-sm font-black text-textMain">₹{financials.totalAssets.toLocaleString()}</span>
+                <span className="text-sm font-black text-textMain">{currency}{financials.totalAssets.toLocaleString()}</span>
               </div>
             </div>
           </motion.div>
@@ -493,9 +534,9 @@ export function Vault() {
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: '10px' }} />
-                    <Bar dataKey="income" name="Income (₹)" fill="#10b981" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="invested" name="Invested/Assets (₹)" fill="#eab308" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="expense" name="Expenses (₹)" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="income" name={`Income (${currency})`} fill="#10b981" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="invested" name={`Invested/Assets (${currency})`} fill="#eab308" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="expense" name={`Expenses (${currency})`} fill="#ef4444" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -504,7 +545,7 @@ export function Vault() {
             <div className="mt-5 grid grid-cols-3 gap-3">
               <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-center">
                 <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">Liquid Cashflow</div>
-                <div className="text-sm font-mono text-emerald-400 font-bold">₹{financials.cashReserve.toLocaleString()}</div>
+                <div className="text-sm font-mono text-emerald-400 font-bold">{currency}{financials.cashReserve.toLocaleString()}</div>
               </div>
               <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-center">
                 <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">Mastery Multiplier</div>
@@ -513,7 +554,7 @@ export function Vault() {
               <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-center">
                 <div className="text-[9px] font-black text-textMuted uppercase mb-0.5">15Y @ 12% Proj</div>
                 <div className="text-sm font-mono text-yellow-500 font-bold">
-                  ₹{Math.round(financials.netWorth * Math.pow(1.12, 15)).toLocaleString()}
+                  {currency}{Math.round(financials.netWorth * Math.pow(1.12, 15)).toLocaleString()}
                 </div>
               </div>
             </div>
@@ -589,7 +630,7 @@ export function Vault() {
               <div key={entry.id} className="p-4 rounded-2xl bg-background/60 border border-white/5 space-y-2 hover:border-yellow-500/20 transition-all group">
                   <div className="flex items-center justify-between">
                     <span className="text-[9px] font-black uppercase text-yellow-500 tracking-wider">
-                      {entry.pillar} • {entry.type}
+                      {entry.pillar} • {entry.type}{entry.type === 'expense' && entry.spendKind ? ` (${entry.spendKind})` : ''}
                     </span>
                     <button
                       onClick={() => handleDeleteEntry(entry.id)}
@@ -607,7 +648,7 @@ export function Vault() {
                       entry.type === 'expense' ? 'text-red-400' : 'text-emerald-400'
                     }`}>
                       {entry.type === 'expense' ? <ArrowDownRight size={14} /> : <ArrowUpRight size={14} />}
-                      ₹{entry.amount.toLocaleString()}
+                      {currency}{entry.amount.toLocaleString()}
                     </span>
                     <span className="text-[9px] font-bold text-textMuted">{entry.date}</span>
                   </div>
@@ -649,7 +690,7 @@ export function Vault() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] font-black uppercase text-textMuted block mb-1">Amount (₹)</label>
+                    <label className="text-[10px] font-black uppercase text-textMuted block mb-1">Amount ({currency})</label>
                     <input
                       type="number"
                       step="any"
@@ -690,6 +731,46 @@ export function Vault() {
                     <option value="Mind">Mind</option>
                   </select>
                 </div>
+
+                {mType === 'expense' && (
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-textMuted block mb-1">50/30/20 Bucket</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMSpendKind('need')}
+                        className={`py-2 rounded-xl border text-xs font-bold ${
+                          mSpendKind === 'need'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                            : 'bg-white/5 border-white/10 text-textMuted'
+                        }`}
+                      >
+                        Need (50% Fixed)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMSpendKind('want')}
+                        className={`py-2 rounded-xl border text-xs font-bold ${
+                          mSpendKind === 'want'
+                            ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                            : 'bg-white/5 border-white/10 text-textMuted'
+                        }`}
+                      >
+                        Want (30% Lifestyle)
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMTitle('Monthly Fixed Essentials (Rent/Bills)');
+                        setMSpendKind('need');
+                      }}
+                      className="mt-2 text-[10px] font-bold text-yellow-400 hover:underline"
+                    >
+                      + Fill Recurring Monthly Fixed Template
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex gap-2 pt-3">
                   <button

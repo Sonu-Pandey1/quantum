@@ -1176,24 +1176,29 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
                     <div className="text-[9px] text-textMuted uppercase font-bold mt-1">Solved</div>
                   </div>
                   <div className="text-center p-3 rounded-2xl bg-white/[0.03] border border-white/5">
-                    <div className="text-xl font-black text-primary">{QUESTIONS.length - Object.keys(submissions).filter(id => !!getLockInfo(id)).length}</div>
+                    <div className="text-xl font-black text-primary">{allAvailableQuestions.length - allAvailableQuestions.filter(q => !!submissions[q.id] && !!getLockInfo(q.id)).length}</div>
                     <div className="text-[9px] text-textMuted uppercase font-bold mt-1">Available</div>
                   </div>
                   <div className="text-center p-3 rounded-2xl bg-white/[0.03] border border-white/5">
-                    <div className="text-xl font-black text-amber-400">{Object.keys(submissions).filter(id => !!getLockInfo(id)).length}</div>
+                    <div className="text-xl font-black text-amber-400">{allAvailableQuestions.filter(q => !!submissions[q.id] && !!getLockInfo(q.id)).length}</div>
                     <div className="text-[9px] text-textMuted uppercase font-bold mt-1">Cooling</div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
-                  {(['Logic','ABAP'] as const).map(cat => {
+                  {(state.userTrack === 'teacher'
+                    ? (['Pedagogy', 'HR'] as const)
+                    : state.userTrack === 'normal'
+                      ? (['Everyday', 'HR'] as const)
+                      : (['Logic', 'ABAP'] as const)
+                  ).map(cat => {
                     const solved = solvedByCategory(cat);
                     const total  = totalByCategory(cat);
                     const pct    = total > 0 ? Math.round((solved / total) * 100) : 0;
                     return (
                       <div key={cat} className="p-3 rounded-xl bg-white/[0.03] border border-white/5">
                         <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-black text-textMuted uppercase">{cat === 'ABAP' ? 'ABAP & RAP' : 'Logic'}</span>
+                          <span className="text-[10px] font-black text-textMuted uppercase">{cat === 'ABAP' ? 'ABAP & RAP' : cat}</span>
                           <span className="text-[10px] font-black text-primary">{solved}/{total}</span>
                         </div>
                         <div className="w-full h-1 bg-white/5 rounded-full overflow-hidden">

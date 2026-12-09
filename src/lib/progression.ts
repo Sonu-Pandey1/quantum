@@ -225,9 +225,19 @@ export const BADGES: Badge[] = [
 
 export function checkBadgeTriggers(
   badgeId: string,
-  opts: { totalXp: number; newTotalXp: number; oldLevel: number; newLevel: number; streak: number; actionType: string; }
+  opts: {
+    totalXp: number;
+    newTotalXp: number;
+    oldLevel: number;
+    newLevel: number;
+    streak: number;
+    actionType: string;
+    totalAriseWorkouts?: number;
+    totalVolumeKg?: number;
+    totalCommsDrills?: number;
+  }
 ): boolean {
-  const { newTotalXp, newLevel, streak, actionType } = opts;
+  const { newTotalXp, newLevel, streak, actionType, totalAriseWorkouts = 0, totalVolumeKg = 0, totalCommsDrills = 0 } = opts;
   const hour = new Date().getHours();
   const actLower = actionType.toLowerCase();
 
@@ -300,14 +310,14 @@ export function checkBadgeTriggers(
     case 'night_owl':      return (hour >= 22 || hour < 4) && newTotalXp > 0 && actionType !== 'reconcile_load' && actionType !== 'reconcile_audit';
     case 'early_bird':     return hour < 6 && hour >= 4 && newTotalXp > 0 && actionType !== 'reconcile_load' && actionType !== 'reconcile_audit';
     // Arise Body & Comms
-    case 'the_awakening':        return actLower.includes('arise quest') || actLower.includes('arise workout') || actLower.includes('conditioning:');
-    case 'arise_total_workout':  return actLower.includes('arise quest') || actLower.includes('arise session');
-    case 'arise_double_dungeon': return streak >= 7 && (actLower.includes('arise') || actLower.includes('workout'));
-    case 'arise_total_volume':   return newLevel >= 15 && (actLower.includes('arise') || actLower.includes('workout'));
-    case 'arise_nutrition_sync': return actLower.includes('nutrition') || actLower.includes('meal plan') || actLower.includes('protein target');
-    case 'comms_daily_voice':    return actLower.includes('comms') || actLower.includes('speaking drill') || actLower.includes('pitch');
-    case 'comms_silver_tongue':  return actLower.includes('prep') || actLower.includes('star') || actLower.includes('speaking drill');
-    case 'comms_keynote':        return actLower.includes('presentation outline') || actLower.includes('keynote');
+    case 'the_awakening':        return totalAriseWorkouts >= 1 || actLower.includes('arise quest') || actLower.includes('arise workout') || actLower.includes('conditioning:');
+    case 'arise_total_workout':  return totalAriseWorkouts >= 3 || actLower.includes('arise quest') || actLower.includes('arise session');
+    case 'arise_double_dungeon': return (streak >= 7 && (totalAriseWorkouts >= 1 || actLower.includes('arise') || actLower.includes('workout'))) || totalAriseWorkouts >= 7;
+    case 'arise_total_volume':   return totalVolumeKg >= 5000 || (newLevel >= 15 && (actLower.includes('arise') || actLower.includes('workout')));
+    case 'arise_nutrition_sync': return actLower.includes('nutrition') || actLower.includes('meal plan') || actLower.includes('protein target') || actLower.includes('hydration');
+    case 'comms_daily_voice':    return totalCommsDrills >= 1 || actLower.includes('comms') || actLower.includes('speaking drill') || actLower.includes('pitch');
+    case 'comms_silver_tongue':  return totalCommsDrills >= 5 || actLower.includes('prep') || actLower.includes('star') || actLower.includes('speaking drill');
+    case 'comms_keynote':        return totalCommsDrills >= 10 || actLower.includes('presentation outline') || actLower.includes('keynote');
     default: return false;
   }
 }

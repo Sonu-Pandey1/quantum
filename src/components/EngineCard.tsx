@@ -18,6 +18,7 @@ import {
   isAuthenticatedUid,
 } from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
+import { getTrackConfig } from '../lib/trackConfig';
 import toast from 'react-hot-toast';
 
 const inFlightSessionCompletions = new Set<string>();
@@ -152,7 +153,7 @@ export function normalizeEngineTask(t: any, index: number = 0): Task {
   };
 }
 
-export function getStoredTimetableTasks(userId?: string | null, displayName?: string, settingsTimetable?: any[]): Task[] {
+export function getStoredTimetableTasks(userId?: string | null, displayName?: string, settingsTimetable?: any[], userTrack?: string): Task[] {
   // 1. Direct from profile settings if available (highest priority source of truth)
   if (Array.isArray(settingsTimetable) && settingsTimetable.length > 0) {
     return settingsTimetable.map((t, idx) => normalizeEngineTask(t, idx));
@@ -180,7 +181,10 @@ export function getStoredTimetableTasks(userId?: string | null, displayName?: st
     }
   }
 
-  // 3. Fallback to default SCHEDULE
+  // 3. Fallback to active Track default schedule (Developer / Teacher / Normal)
+  if (userTrack) {
+    return getTrackConfig(userTrack).timetable.map((t, idx) => normalizeEngineTask(t, idx));
+  }
   return SCHEDULE;
 }
 
@@ -267,7 +271,8 @@ export function EngineCard() {
     return getStoredTimetableTasks(
       null,
       progressionState?.displayName,
-      progressionState?.settings?.timetable
+      progressionState?.settings?.timetable,
+      progressionState?.userTrack
     );
   });
 
@@ -277,13 +282,22 @@ export function EngineCard() {
       const nextSchedule = progressionState.settings.timetable.map((t: any, idx: number) => normalizeEngineTask(t, idx));
       const serialized = JSON.stringify(nextSchedule);
       setSchedule(prev => (JSON.stringify(prev) === serialized ? prev : nextSchedule));
+    } else if (progressionState?.userTrack) {
+      const nextSchedule = getStoredTimetableTasks(
+        userId,
+        progressionState?.displayName,
+        undefined,
+        progressionState?.userTrack
+      );
+      const serialized = JSON.stringify(nextSchedule);
+      setSchedule(prev => (JSON.stringify(prev) === serialized ? prev : nextSchedule));
     }
-  }, [progressionState?.settings?.timetable]);
+  }, [progressionState?.settings?.timetable, progressionState?.userTrack]);
 
   // Keep schedule in real-time sync with global events (e.g. from Settings / ControlRoom / AI Action)
   useEffect(() => {
     const handleTimetableSync = () => {
-      const fresh = getStoredTimetableTasks(userId, progressionState?.displayName, progressionState?.settings?.timetable);
+      const fresh = getStoredTimetableTasks(userId, progressionState?.displayName, progressionState?.settings?.timetable, progressionState?.userTrack);
       const serialized = JSON.stringify(fresh);
       setSchedule(prev => (JSON.stringify(prev) === serialized ? prev : fresh));
     };
