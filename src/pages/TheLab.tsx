@@ -13,6 +13,8 @@ import { generateBioMissions, isApiKeyConfigured } from '../lib/aiService';
 import { getLocalDateString, getPreviousLocalDateString, buildExecutionLogId } from '../lib/utils';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { ResponsiveContainer, ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
+import { AriseBodyModule } from '../components/AriseBodyModule';
+import type { AriseBodyProfile } from '../lib/ariseData';
 
 // ─── TYPES ─────────────────────────────────────────────────────────────
 export type BioCategory = 'workout' | 'hydration' | 'sleep' | 'mass' | 'nutrition' | 'protocol';
@@ -469,6 +471,85 @@ export function TheLab() {
   const [mUnit, setMUnit] = useState('mins');
   const [mNotes, setMNotes] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [labTab, setLabTab] = useState<'quest' | 'nutrition' | 'library' | 'telemetry'>('quest');
+  const [isRelaxMode, setIsRelaxMode] = useState<boolean>(() => localStorage.getItem(`quantum_pulse_energy_${uid}`) === 'survival');
+
+  useEffect(() => {
+    const syncRelax = () => setIsRelaxMode(localStorage.getItem(`quantum_pulse_energy_${uid}`) === 'survival');
+    window.addEventListener('quantum_energy_mode_changed', syncRelax);
+    return () => window.removeEventListener('quantum_energy_mode_changed', syncRelax);
+  }, [uid]);
+
+  const handleSaveAriseProfile = async (nextProf: AriseBodyProfile, extra?: { excludedExerciseIds?: string[] }) => {
+    await updateProfile({
+      settings: {
+        ...(state.settings || {}),
+        ariseProfile: nextProf,
+        ...(extra?.excludedExerciseIds !== undefined ? { ariseExcludedExercises: extra.excludedExerciseIds } : {}),
+      },
+    });
+  };
+
+  const handleCompleteAriseQuest = async (payload: {
+    questTitle: string;
+    durationMins: number;
+    setsCompleted: number;
+    totalSets: number;
+    xpAward: number;
+  }) => {
+    const { questTitle, durationMins, setsCompleted, totalSets, xpAward } = payload;
+    await addXp('Health', `Arise Quest: ${questTitle}`, xpAward);
+
+    const nextEntry: BioLedgerEntry = {
+      id: `arise-${Date.now()}`,
+      title: `Arise: ${questTitle} (${setsCompleted}/${totalSets} sets)`,
+      category: 'workout',
+      value: durationMins,
+      unit: 'mins',
+      notes: `${setsCompleted}/${totalSets} sets cleared`,
+      date: todayDateStr,
+      xpAwarded: xpAward,
+    };
+    const nextList = [nextEntry, ...entries];
+    setEntries(nextList);
+    persistLedgerToProfile(nextList);
+
+    await appendExecutionLog({
+      id: buildExecutionLogId('lab', `arise-${todayDateStr}`, todayDateStr),
+      task_id: `arise-${todayDateStr}`,
+      task_title: nextEntry.title,
+      title: nextEntry.title,
+      pillar: 'Health',
+      date: todayDateStr,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_spent_mins: durationMins,
+      xp_earned: xpAward,
+      status: 'completed',
+    });
+
+    syncHabitFromExternal(uid, /workout|arise|training|mobility|strength|exercise|quest/i, todayDateStr, 'Health');
+    await incrementMatchingTargetMilestone('Health', /arise|workout|exercise|quest/i, 1, state.settings, updateProfile, undefined, uid);
+    toast.success(`⚔️ ${questTitle} Cleared! +${xpAward} Body XP`, { duration: 4500 });
+    audio.playSuccess();
+  };
+
+  const handleLogAriseNutrition = async (slotTitle: string, xpAward: number) => {
+    await addXp('Health', `Nutrition Plan: ${slotTitle}`, xpAward);
+    const nextEntry: BioLedgerEntry = {
+      id: `meal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: `Nutrition: ${slotTitle}`,
+      category: 'nutrition',
+      value: 1,
+      unit: 'meal',
+      date: todayDateStr,
+      xpAwarded: xpAward,
+    };
+    const nextList = [nextEntry, ...entries];
+    setEntries(nextList);
+    persistLedgerToProfile(nextList);
+    toast.success(`🍎 ${slotTitle} logged (+${xpAward} Body XP)`);
+  };
 
   // Quick unit synchronization when category changes
   const handleCategorySelect = (cat: BioCategory) => {
@@ -861,8 +942,8 @@ export function TheLab() {
             <HeartPulse size={28} className="text-emerald-400" />
           </div>
           <div>
-            <h1 className="text-2xl md:text-3xl font-black text-textMain tracking-tighter uppercase">THE HEALTH LAB</h1>
-            <p className="text-xs md:text-sm text-textMuted font-medium">Vitality Command, Biometrics Ledger & Bio-Optimization</p>
+            <h1 className="text-2xl md:text-3xl font-black text-textMain tracking-tighter uppercase">BODY &amp; ARISE LAB</h1>
+            <p className="text-xs md:text-sm text-textMuted font-medium">Hunter Daily Quests, Structured Nutrition &amp; Real Bio-Telemetry</p>
           </div>
         </div>
 
@@ -878,6 +959,47 @@ export function TheLab() {
         </button>
       </div>
 
+      {/* ─── ARISE & BIO LAB TAB SWITCHER ─── */}
+      <div className="flex flex-wrap gap-2 bg-white/[0.02] border border-white/10 p-1.5 rounded-2xl w-fit">
+        {[
+          { id: 'quest' as const, label: '⚔️ Daily Quest' },
+          { id: 'nutrition' as const, label: '🍎 Nutrition & BMI' },
+          { id: 'library' as const, label: '🏋️ Exercise Library' },
+          { id: 'telemetry' as const, label: '🩺 Bio-Telemetry & Logs' },
+        ].map(t => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => { setLabTab(t.id); audio.playClick(); }}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all ${
+              labTab === t.id
+                ? 'bg-emerald-500 text-black shadow-[0_0_18px_rgba(16,185,129,0.25)]'
+                : 'text-textMuted hover:text-textMain'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {labTab !== 'telemetry' && (
+        <AriseBodyModule
+          subTab={labTab}
+          uid={uid}
+          bodyLevel={level.Health || 1}
+          streak={state.streakCount || 0}
+          isRelaxMode={isRelaxMode}
+          savedProfile={state.settings?.ariseProfile}
+          savedExcludedIds={Array.isArray(state.settings?.ariseExcludedExercises) ? state.settings.ariseExcludedExercises : []}
+          savedQuestCount={metrics.workoutCount}
+          onSaveProfile={handleSaveAriseProfile}
+          onCompleteQuest={handleCompleteAriseQuest}
+          onLogNutritionCheck={handleLogAriseNutrition}
+        />
+      )}
+
+      {labTab === 'telemetry' && (
+      <>
       {/* ─── ROW 1: HERO STATS CARD + BENTO KPI CARDS ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Main Vitality Hero Card */}
@@ -1343,6 +1465,8 @@ export function TheLab() {
           </table>
         </div>
       </div>
+      </>
+      )}
 
       {/* ─── MODAL: LOG HEALTH & BIO METRIC (MIRRORING THE VAULT) ─── */}
       <AnimatePresence>

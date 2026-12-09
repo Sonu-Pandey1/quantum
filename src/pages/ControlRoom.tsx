@@ -4,13 +4,14 @@ import {
   Save, Settings, Clock, Target, Plus, Trash2, Dumbbell, 
   BookOpen, Briefcase, Brain, Pencil, Check, X, RotateCcw,
   Cpu, Sparkles, Eye, EyeOff, ExternalLink, Loader2, Key,
-  CheckCircle2, BrainCircuit
+  CheckCircle2, BrainCircuit, Mic, GraduationCap, Compass, Terminal
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { audio } from '../lib/audio';
 import { supabase } from '../lib/supabaseClient';
 import { cn, isAuthenticatedUid } from '../lib/utils';
-import { useProgression } from '../hooks/useProgression';
+import { useProgression, type Pillar } from '../hooks/useProgression';
+import { TRACK_CONFIGS, type UserTrack } from '../lib/trackConfig';
 import { getGeminiApiKey, setGeminiApiKey, testGeminiApiKey } from '../lib/aiService';
 
 interface TimetableTask {
@@ -47,7 +48,7 @@ interface TodoItem {
   title: string;
   dayOfWeek: number; // 0=Sun … 6=Sat
   time?: string;      // optional, e.g. "18:30"
-  pillar: 'Study' | 'Health' | 'Finance' | 'Mind';
+  pillar: Pillar;
   isOneOff?: boolean;
   completed?: boolean;
   completedDates?: string[];
@@ -153,7 +154,7 @@ export function ControlRoom() {
   const [activeDay, setActiveDay] = useState<number>(-1); // -1=All Days, 0=Sun…6=Sat
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newPillar, setNewPillar] = useState<'Study' | 'Health' | 'Finance' | 'Mind'>('Study');
+  const [newPillar, setNewPillar] = useState<Pillar>('Study');
   const [newStart, setNewStart] = useState('09:00');
   const [newEnd, setNewEnd] = useState('09:45');
   const [newPriority, setNewPriority] = useState<'High' | 'Medium' | 'Low'>('Medium');
@@ -161,7 +162,7 @@ export function ControlRoom() {
   const [editingTodoId, setEditingTodoId] = useState<number | null>(null);
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [newTodoTitle, setNewTodoTitle] = useState('');
-  const [newTodoPillar, setNewTodoPillar] = useState<'Study' | 'Health' | 'Finance' | 'Mind'>('Study');
+  const [newTodoPillar, setNewTodoPillar] = useState<Pillar>('Study');
   const [newTodoTime, setNewTodoTime] = useState('');
   const [newTodoRecurrence, setNewTodoRecurrence] = useState<'daily' | 'weekly' | 'monthly' | 'one-off'>('weekly');
   const [newTodoPriority, setNewTodoPriority] = useState<'High' | 'Medium' | 'Low'>('Medium');
@@ -568,11 +569,12 @@ export function ControlRoom() {
     const newId = tasks.length > 0 ? Math.max(...tasks.map(t => t.id)) + 1 : 1;
     const isWknd = activeDay === 0 || activeDay === 6;
 
-    const pillarToCategory: Record<'Study' | 'Health' | 'Finance' | 'Mind', string> = {
+    const pillarToCategory: Record<Pillar, string> = {
       'Study': 'study',
       'Health': 'gym',
       'Finance': 'work',
-      'Mind': 'mind'
+      'Mind': 'mind',
+      'Comms': 'study',
     };
 
     const derivedCategory = pillarToCategory[newPillar];
@@ -863,12 +865,13 @@ export function ControlRoom() {
 
                 <div className="space-y-2">
                   <label className="text-[10px] font-black text-textMuted uppercase tracking-widest block opacity-50">Related Pillar</label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {[
                       { id: 'Study',   label: 'Study',   icon: BookOpen,   color: 'text-blue-400',    bg: 'bg-blue-500/10',    border: 'border-blue-500/20' },
-                      { id: 'Health',  label: 'Health',  icon: Dumbbell,  color: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' },
+                      { id: 'Health',  label: 'Body',    icon: Dumbbell,   color: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' },
                       { id: 'Finance', label: 'Finance', icon: Briefcase,  color: 'text-amber-400',   bg: 'bg-amber-500/10',   border: 'border-amber-500/20' },
                       { id: 'Mind',    label: 'Mind',    icon: Brain,      color: 'text-purple-400',  bg: 'bg-purple-500/10',  border: 'border-purple-500/20' },
+                      { id: 'Comms',   label: 'Comms',   icon: Mic,        color: 'text-cyan-400',    bg: 'bg-cyan-500/10',    border: 'border-cyan-500/20' },
                     ].map(p => (
                       <button
                         key={p.id}
@@ -1105,9 +1108,9 @@ export function ControlRoom() {
                           <select
                             value={task.pillar || config.label}
                             onChange={(e) => {
-                              const selectedPillar = e.target.value as 'Study' | 'Health' | 'Finance' | 'Mind';
+                              const selectedPillar = e.target.value as Pillar;
                               const pToCat: Record<string, string> = {
-                                'Study': 'study', 'Health': 'gym', 'Finance': 'work', 'Mind': 'mind'
+                                'Study': 'study', 'Health': 'gym', 'Finance': 'work', 'Mind': 'mind', 'Comms': 'study'
                               };
                               handleTaskChange(task.id, 'pillar', selectedPillar);
                               handleTaskChange(task.id, 'category', pToCat[selectedPillar]);
@@ -1115,9 +1118,10 @@ export function ControlRoom() {
                             className="w-full bg-background border border-border rounded-lg px-2 py-2 text-xs text-textMain outline-none focus:border-primary font-bold text-textMain"
                           >
                             <option value="Study">📚 Study Pillar</option>
-                            <option value="Health">💪 Health Pillar</option>
+                            <option value="Health">💪 Body / Health Pillar</option>
                             <option value="Finance">💼 Finance Pillar</option>
                             <option value="Mind">🧘 Mind Pillar</option>
+                            <option value="Comms">🎙️ Comms & Pitch</option>
                           </select>
                         </div>
                       </div>
@@ -1266,9 +1270,10 @@ export function ControlRoom() {
                 className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm text-textMain font-bold outline-none focus:border-primary"
               >
                 <option value="Study">📚 Study</option>
-                <option value="Health">💪 Health</option>
+                <option value="Health">💪 Body / Health</option>
                 <option value="Finance">💼 Finance</option>
                 <option value="Mind">🧘 Mind</option>
+                <option value="Comms">🎙️ Comms & Presentation</option>
               </select>
             </div>
             <div>
@@ -1349,7 +1354,8 @@ export function ControlRoom() {
                     Study: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
                     Health: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
                     Finance: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
-                    Mind: 'text-purple-400 bg-purple-500/10 border-purple-500/20'
+                    Mind: 'text-purple-400 bg-purple-500/10 border-purple-500/20',
+                    Comms: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20',
                   };
 
                   if (editingTodoId === todo.id) {
@@ -1401,9 +1407,10 @@ export function ControlRoom() {
                               className="w-full bg-background border border-border rounded-xl px-3 py-1.5 text-xs text-textMain font-bold outline-none focus:border-primary"
                             >
                               <option value="Study">📚 Study</option>
-                              <option value="Health">💪 Health</option>
+                              <option value="Health">💪 Body / Health</option>
                               <option value="Finance">💼 Finance</option>
                               <option value="Mind">🧘 Mind</option>
+                              <option value="Comms">🎙️ Comms</option>
                             </select>
                           </div>
                         </div>
@@ -1560,33 +1567,75 @@ export function ControlRoom() {
               />
             </div>
 
-            {/* <div>
-              <label className="block text-[10px] font-black text-textMuted uppercase tracking-widest mb-2">Active Archetype</label>
-              <div className="grid grid-cols-1 gap-2">
-                {['Technical Elite', 'Wealth Architect', 'Vitality Vanguard'].map((a) => (
-                  <button
-                    key={a}
-                    type="button"
-                    onClick={() => setArchetype(a as Archetype)}
-                    className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center justify-between ${
-                      state.archetype === a 
-                        ? 'bg-primary/20 border-primary text-textMain shadow-[inset_0_0_20px_rgba(59,130,246,0.1)]' 
-                        : 'bg-white/5 border-white/10 text-textMuted hover:border-white/20'
-                    }`}
-                  >
-                    <div className="flex items-center space-x-3">
-                      <div className={`p-2 rounded-lg ${state.archetype === a ? 'bg-primary/20 text-primary' : 'bg-white/5 text-textMuted'}`}>
-                        {a === 'Technical Elite' && <TrendingUp size={16} />}
-                        {a === 'Wealth Architect' && <Briefcase size={16} />}
-                        {a === 'Vitality Vanguard' && <Activity size={16} />}
-                      </div>
-                      <span className="text-xs font-bold">{a}</span>
-                    </div>
-                    {state.archetype === a && <CheckCircle2 size={16} className="text-primary" />}
-                  </button>
-                ))}
+            {/* 3-Track Selector (Developer | Teacher | Normal) */}
+            <div className="pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-[10px] font-black text-textMuted uppercase tracking-widest">Active Life Track</label>
+                <span className="text-[10px] font-black text-primary uppercase">{TRACK_CONFIGS[state.userTrack].badge}</span>
               </div>
-            </div> */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {([
+                  { id: 'developer' as UserTrack, icon: Terminal },
+                  { id: 'teacher' as UserTrack, icon: GraduationCap },
+                  { id: 'normal' as UserTrack, icon: Compass },
+                ]).map(({ id, icon: TrackIcon }) => {
+                  const cfg = TRACK_CONFIGS[id];
+                  const isSel = state.userTrack === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={async () => {
+                        audio.playClick();
+                        await updateProfile({
+                          settings: { ...(state.settings || {}), userTrack: id },
+                        });
+                        toast.success(`Switched to ${cfg.label} Track!`);
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all flex items-center gap-2.5 ${
+                        isSel
+                          ? 'bg-primary/20 border-primary text-textMain shadow-[inset_0_0_16px_rgba(59,130,246,0.12)]'
+                          : 'bg-white/5 border-white/10 text-textMuted hover:border-white/25'
+                      }`}
+                    >
+                      <TrackIcon size={16} className={isSel ? 'text-primary shrink-0' : 'shrink-0'} />
+                      <div className="min-w-0">
+                        <p className="text-xs font-black truncate">{cfg.label}</p>
+                        <p className="text-[9px] opacity-70 truncate">{cfg.classTitle}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const cfg = TRACK_CONFIGS[state.userTrack];
+                  const nextTt = cfg.timetable.map((t, i) => ({
+                    id: Date.now() + i + 1,
+                    title: t.title,
+                    start: t.start,
+                    end: t.end,
+                    pillar: t.pillar,
+                    category: t.pillar === 'Health' ? 'gym' : t.pillar === 'Finance' ? 'work' : t.pillar === 'Mind' ? 'mind' : 'study',
+                    task_target: 'Medium' as const,
+                  }));
+                  setTasks(nextTt);
+                  await updateProfile({
+                    settings: {
+                      ...(state.settings || {}),
+                      timetable: nextTt,
+                      habits: cfg.habits,
+                    },
+                  });
+                  window.dispatchEvent(new CustomEvent('quantum_config_updated'));
+                  toast.success(`Loaded ${cfg.label} Track default timetable & 5 core habits!`);
+                }}
+                className="mt-2.5 w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-primary/15 border border-white/10 hover:border-primary/30 text-[11px] font-bold text-textMuted hover:text-primary transition-all"
+              >
+                Load {TRACK_CONFIGS[state.userTrack].label} Default Habits & Timetable
+              </button>
+            </div>
 
             {/* Life Baseline Calibration */}
             {/* <div className="pt-4 border-t border-white/5">

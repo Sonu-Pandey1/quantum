@@ -3,8 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   ChevronLeft, BrainCircuit, Search,
   CheckCircle2, Star, Lock, Timer,
-  Terminal, Play, Sparkles, Code, Cpu, RefreshCw
+  Terminal, Play, Sparkles, Code, Cpu, RefreshCw, Mic
 } from 'lucide-react';
+import { CommsDojo } from '../components/CommsDojo';
 import { supabase } from '../lib/supabaseClient';
 import { audio } from '../lib/audio';
 import { useProgression, getLevelProgress } from '../hooks/useProgression';
@@ -78,7 +79,8 @@ interface Submission {
 }
 
 export function PracticeHub({ onBack }: { onBack: () => void }) {
-  const [activeTab, setActiveTab] = useState<'All' | 'Logic' | 'ABAP' | 'Daily'>('All');
+  const [arenaSection, setArenaSection] = useState<'drills' | 'comms'>('drills');
+  const [activeTab, setActiveTab] = useState<'All' | 'Logic' | 'ABAP' | 'Pedagogy' | 'Everyday' | 'Daily'>('All');
   const [difficultyFilter] = useState<'All' | 'Easy' | 'Medium' | 'Hard'>('All');
   const [search, setSearch] = useState('');
   const [submissions, setSubmissions] = useState<Record<string, Submission>>({});
@@ -637,7 +639,11 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
     }
   };
 
-  const allAvailableQuestions = [...dynamicQuestions, ...QUESTIONS];
+  const allAvailableQuestions = [...dynamicQuestions, ...QUESTIONS].filter(q => {
+    if (state.userTrack === 'teacher') return q.track === 'teacher' || q.category === 'HR' || q.category === 'Logic';
+    if (state.userTrack === 'normal') return q.track === 'normal' || q.category === 'HR' || q.category === 'Logic';
+    return !q.track || q.track === 'developer';
+  });
   let filtered = activeTab === 'Daily' ? getDailyPracticeQuestions() : allAvailableQuestions.filter(q => {
     if (activeTab !== 'All' && q.category !== activeTab) return false;
     if (difficultyFilter !== 'All' && q.difficulty !== difficultyFilter) return false;
@@ -668,8 +674,43 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="flex flex-col md:flex-row flex-1 w-full h-full bg-background relative z-10 overflow-hidden"
+      className="flex flex-col flex-1 w-full h-full bg-background relative z-10 overflow-hidden"
     >
+      {/* Top Arena Switcher: Skill Drills vs Communication & Presentation Dojo */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3 border-b border-border bg-surface/40 shrink-0">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setArenaSection('drills')}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+              arenaSection === 'drills'
+                ? 'bg-primary text-white shadow-[0_0_18px_rgba(59,130,246,0.25)]'
+                : 'bg-white/5 text-textMuted hover:text-white'
+            }`}
+          >
+            <BrainCircuit size={15} /> Skill Drills ({state.userTrack})
+          </button>
+          <button
+            type="button"
+            onClick={() => setArenaSection('comms')}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+              arenaSection === 'comms'
+                ? 'bg-cyan-500 text-black shadow-[0_0_18px_rgba(6,182,212,0.25)]'
+                : 'bg-white/5 text-textMuted hover:text-white'
+            }`}
+          >
+            <Mic size={15} /> Comms &amp; Presentation Dojo
+          </button>
+        </div>
+        <span className="text-[10px] font-black uppercase tracking-widest text-textMuted">
+          Study Lv.{state.level.Study} · Comms Lv.{state.level.Comms || 1}
+        </span>
+      </div>
+
+      {arenaSection === 'comms' ? (
+        <CommsDojo />
+      ) : (
+      <div className="flex flex-col md:flex-row flex-1 w-full h-full overflow-hidden">
       {/* Left List — full width on mobile when no question, fixed width on desktop */}
       <div className={`w-full md:w-96 border-r border-border bg-surface/30 backdrop-blur-xl flex flex-col ${selectedQuestion ? 'hidden md:flex' : 'flex'} h-full overflow-hidden shrink-0`}>
         <div className="p-4 md:p-6 border-b border-border shrink-0">
@@ -756,7 +797,12 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
         </div>
 
         <div className="flex border-b border-border px-2 overflow-x-auto no-scrollbar shrink-0">
-          {(['All', 'Logic', 'ABAP', 'Daily'] as const).map((tab) => (
+          {(state.userTrack === 'teacher'
+            ? (['All', 'Pedagogy', 'Daily'] as const)
+            : state.userTrack === 'normal'
+              ? (['All', 'Everyday', 'Daily'] as const)
+              : (['All', 'Logic', 'ABAP', 'Daily'] as const)
+          ).map((tab) => (
             <button
               key={tab}
               onClick={() => {
@@ -768,7 +814,7 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
                 activeTab === tab ? 'text-primary' : 'text-textMuted hover:text-primary'
               }`}
             >
-              {tab === 'All' ? 'All' : tab === 'Logic' ? 'Logic' : tab === 'ABAP' ? 'ABAP & RAP' : '🎯 Daily Practice'}
+              {tab === 'All' ? 'All' : tab === 'ABAP' ? 'ABAP & RAP' : tab === 'Daily' ? '🎯 Daily Practice' : tab}
               {activeTab === tab && <motion.div layoutId="tab-underline" className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary" />}
             </button>
           ))}
@@ -1178,6 +1224,8 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
           </div>
         )}
       </div>
+      </div>
+      )}
     </motion.div>
   );
 }

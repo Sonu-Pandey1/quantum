@@ -1,6 +1,7 @@
 export interface Question {
   id: string;
-  category: 'Pattern' | 'Logic' | 'HR' | 'ABAP';
+  category: 'Pattern' | 'Logic' | 'HR' | 'ABAP' | 'Pedagogy' | 'Everyday';
+  track?: 'developer' | 'teacher' | 'normal';
   difficulty: 'Easy' | 'Medium' | 'Hard';
   title: string;
   description: string;
@@ -2219,5 +2220,109 @@ export const QUESTIONS: Question[] = [
     hint: 'Used to view customer exit components defined by SAP.',
     xpFirstSolve: 20, xpRepeatSolve: 4,
     correctAnswer: 'SMOD'
+  },
+
+  // ==========================================
+  // --- TEACHER TRACK: PEDAGOGY & CLARITY  ---
+  // ==========================================
+  {
+    id: 'teach-001',
+    category: 'Pedagogy',
+    track: 'teacher',
+    difficulty: 'Easy',
+    title: 'Explain Recursion Without Technical Jargon',
+    description: 'Write a 3-sentence everyday analogy a middle-school student can understand immediately.',
+    logic: 'analogies like Russian nesting dolls or standing between two mirrors breaking a problem into smaller copies',
+    hint: 'Use a physical example (nested boxes, staircase, or dictionary lookup) and explain when it stops.',
+    xpFirstSolve: 20, xpRepeatSolve: 5,
+    correctAnswer: 'smaller'
+  },
+  {
+    id: 'teach-002',
+    category: 'Pedagogy',
+    track: 'teacher',
+    difficulty: 'Medium',
+    title: '3-Step Attention Hook for a Boring Topic',
+    description: 'Design an opening 60-second classroom hook (Question + Real-Life Problem + Curiosity Gap) for a dry chapter.',
+    logic: 'ask a relatable question first, show why failing to know costs time or money, then preview the payoff',
+    hint: 'Avoid "Today we will study chapter 4". Start with a puzzle or relatable consequence.',
+    xpFirstSolve: 25, xpRepeatSolve: 5,
+    correctAnswer: 'question'
+  },
+  {
+    id: 'teach-003',
+    category: 'Pedagogy',
+    track: 'teacher',
+    difficulty: 'Medium',
+    title: 'Diagnosing a Quiet Classroom',
+    description: 'You ask "Any doubts?" and nobody speaks even though quiz scores are low. How do you fix this today?',
+    logic: 'replace yes/no doubt checks with quick anonymous exit slips, cold-call warmups, or think-pair-share',
+    hint: 'Give low-stakes 30-second partner prompts or multiple-choice finger votes instead of "Any doubts?".',
+    xpFirstSolve: 25, xpRepeatSolve: 5,
+    correctAnswer: 'pair'
+  },
+  {
+    id: 'teach-004',
+    category: 'Pedagogy',
+    track: 'teacher',
+    difficulty: 'Hard',
+    title: 'Handling Parent Pushback Constructively',
+    description: 'Draft a calm, respectful 4-sentence reply when a parent blames teaching for a student’s missed homework.',
+    logic: 'empathize with shared goal for student growth, present factual attendance/submission log, propose 2-week support step',
+    hint: 'Align as partners on the student’s outcome; avoid defensive blame.',
+    xpFirstSolve: 35, xpRepeatSolve: 8,
+    correctAnswer: 'support'
+  },
+
+  // ==========================================
+  // --- NORMAL TRACK: PRACTICAL THINKING   ---
+  // ==========================================
+  {
+    id: 'life-001',
+    category: 'Everyday',
+    track: 'normal',
+    difficulty: 'Easy',
+    title: '50 / 30 / 20 Monthly Salary Split',
+    description: 'Your monthly take-home pay is 60,000. Break down exact targets for Needs, Wants, and Savings/Investments.',
+    logic: 'Needs 30000 (50%), Wants 18000 (30%), Savings 12000 (20%)',
+    hint: 'Multiply by 0.50, 0.30, and 0.20 and check where recurring subscriptions sit.',
+    xpFirstSolve: 20, xpRepeatSolve: 5,
+    correctAnswer: '30000'
+  },
+  {
+    id: 'life-002',
+    category: 'Everyday',
+    track: 'normal',
+    difficulty: 'Easy',
+    title: 'Breaking a 30-Minute Procrastination Loop',
+    description: 'You keep scrolling reels instead of starting an important 1-hour task. Write a 3-step immediate reset.',
+    logic: 'put phone out of reach, set a 2-minute bare minimum timer, complete tiny first action to build momentum',
+    hint: 'Shrink the starting friction down to a 2-minute step.',
+    xpFirstSolve: 20, xpRepeatSolve: 5,
+    correctAnswer: '2'
+  },
+  {
+    id: 'life-003',
+    category: 'Everyday',
+    track: 'normal',
+    difficulty: 'Medium',
+    title: 'Emergency Fund Runway Math',
+    description: 'Monthly essential expenses = 28,000 and discretionary spend = 12,000. How much liquid cash covers a true 6-month safety runway?',
+    logic: 'essential expenses 28000 * 6 = 168000 minimum or total 40000 * 6 = 240000 full runway',
+    hint: 'Multiply essential monthly obligations by 6 months.',
+    xpFirstSolve: 25, xpRepeatSolve: 5,
+    correctAnswer: '168000'
+  },
+  {
+    id: 'life-004',
+    category: 'Everyday',
+    track: 'normal',
+    difficulty: 'Medium',
+    title: 'Clear Daily Prioritization (Eisenhower Check)',
+    description: 'You have 4 tasks: urgent typo email, overdue utility bill, 45m health workout, and random sale notification. Order them 1 to 4 and state why.',
+    logic: '1 overdue utility bill (urgent+important), 2 workout (important goal), 3 typo email (quick), 4 skip sale notification',
+    hint: 'Separate real consequences from distractions disguised as urgency.',
+    xpFirstSolve: 25, xpRepeatSolve: 5,
+    correctAnswer: 'bill'
   }
 ];

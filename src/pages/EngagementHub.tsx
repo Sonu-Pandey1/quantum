@@ -123,7 +123,7 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
 
   // Pillar time spent distribution (in minutes) for active scope
   const scopePillarDurations = useMemo(() => {
-    const durations: Record<string, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0 };
+    const durations: Record<string, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0, Comms: 0 };
     scopeExecutionLogs.forEach((log: any) => {
       const p = log.pillar || 'Mind';
       if (durations[p] !== undefined) {
@@ -451,17 +451,18 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
               </div>
               <div className="space-y-3.5 pt-2">
                 {[
-                  { name: 'Study', color: 'bg-blue-500', text: 'text-blue-400', border: 'border-blue-500/20' },
-                  { name: 'Health', color: 'bg-emerald-500', text: 'text-emerald-400', border: 'border-emerald-500/20' },
-                  { name: 'Finance', color: 'bg-amber-500', text: 'text-amber-400', border: 'border-amber-500/20' },
-                  { name: 'Mind', color: 'bg-purple-500', text: 'text-purple-400', border: 'border-purple-500/20' },
+                  { name: 'Study', label: 'Study', color: 'bg-blue-500', text: 'text-blue-400', border: 'border-blue-500/20' },
+                  { name: 'Health', label: 'Body', color: 'bg-emerald-500', text: 'text-emerald-400', border: 'border-emerald-500/20' },
+                  { name: 'Finance', label: 'Finance', color: 'bg-amber-500', text: 'text-amber-400', border: 'border-amber-500/20' },
+                  { name: 'Mind', label: 'Mind', color: 'bg-purple-500', text: 'text-purple-400', border: 'border-purple-500/20' },
+                  { name: 'Comms', label: 'Comms', color: 'bg-cyan-500', text: 'text-cyan-400', border: 'border-cyan-500/20' },
                 ].map(pillar => {
                   const mins = scopePillarDurations[pillar.name] || 0;
                   const pct = scopeMinutesFocused > 0 ? Math.round((mins / scopeMinutesFocused) * 100) : 0;
                   return (
                     <div key={pillar.name} className="space-y-1">
                       <div className="flex justify-between text-xs font-bold">
-                        <span className={pillar.text}>{pillar.name}</span>
+                        <span className={pillar.text}>{pillar.label}</span>
                         <span className="text-textMuted">{Math.round(mins)} mins ({pct}%)</span>
                       </div>
                       <div className="w-full h-2 bg-surfaceHighlight rounded-full overflow-hidden border border-white/5">
@@ -570,9 +571,10 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
                                 log.pillar === 'Study' ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' :
                                 log.pillar === 'Health' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' :
                                 log.pillar === 'Finance' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
+                                log.pillar === 'Comms' ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20' :
                                 'bg-purple-500/10 text-purple-400 border-purple-500/20'
                               }`}>
-                                {log.pillar}
+                                {log.pillar === 'Health' ? 'Body' : log.pillar}
                               </span>
                             </td>
                             <td className="p-3 font-mono font-bold text-textMain">

@@ -70,9 +70,19 @@ class NotificationService {
     if (typeof window === 'undefined') return;
     try {
       const history = this.getHistory();
+      const nowMs = Date.now();
+      const isDuplicate = history.slice(0, 8).some(item => {
+        const itemMs = item.timestamp ? new Date(item.timestamp).getTime() : 0;
+        if (!itemMs || nowMs - itemMs > 60_000) return false;
+        if (item.title === title && item.body === body) return true;
+        if (tag && item.tag === tag && ['reconcile', 'streak-recover', 'badge-unlock'].includes(tag)) return true;
+        return false;
+      });
+      if (isDuplicate) return;
+
       const updated: NotificationLog[] = [
         {
-          id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          id: `notif-${nowMs}-${Math.random().toString(36).substring(2, 7)}`,
           title,
           body,
           timestamp: new Date().toISOString(),

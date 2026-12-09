@@ -3,11 +3,12 @@ import { motion } from 'framer-motion';
 import {
   Trophy, Shield, Star, Crown, Lock, Target, Zap,
   Heart, DollarSign, Brain, Sparkles, Check, TrendingUp,
-  BrainCircuit, Copy, RefreshCw
+  BrainCircuit, Copy, RefreshCw, Mic, Flame, Dumbbell
 } from 'lucide-react';
 import { useProgression, BADGES, xpForLevel, getLevelProgress } from '../hooks/useProgression';
 import type { Badge } from '../hooks/useProgression';
-import { MAX_LEVEL } from '../lib/progression';
+import { MAX_LEVEL, getHunterRankInfo } from '../lib/progression';
+import { getTrackConfig } from '../lib/trackConfig';
 import { generateRankCalibrationInsights, isApiKeyConfigured } from '../lib/aiService';
 
 // Full Ascension Path: Level 1 -> Level 500
@@ -39,12 +40,13 @@ function getNextTitle(lvl: number) {
   return ASCENSION_RANKS.find(r => r.level > lvl) ?? null;
 }
 
-// ─── Pillar config ─────────────────────────────────────────────────────────────
+// ─── Pillar config (5 Core Pillars covering Mind, Body, Finance, Study, Comms & Presentation) ─
 const PILLARS = [
   { key: 'Study'   as const, label: 'Study',   icon: Brain,       color: 'text-primary',     bar: 'from-primary to-blue-400' },
-  { key: 'Health'  as const, label: 'Health',  icon: Heart,       color: 'text-emerald-400', bar: 'from-emerald-500 to-green-400' },
+  { key: 'Health'  as const, label: 'Body',    icon: Heart,       color: 'text-emerald-400', bar: 'from-emerald-500 to-green-400' },
   { key: 'Finance' as const, label: 'Finance', icon: DollarSign,  color: 'text-amber-400',   bar: 'from-amber-500 to-yellow-400' },
   { key: 'Mind'    as const, label: 'Mind',    icon: Sparkles,    color: 'text-violet-400',  bar: 'from-violet-500 to-purple-400' },
+  { key: 'Comms'   as const, label: 'Comms',   icon: Mic,         color: 'text-cyan-400',    bar: 'from-cyan-500 to-sky-400' },
 ];
 
 
@@ -52,7 +54,7 @@ const PILLARS = [
 
 export function RankAndRewards() {
   const { state, reconcileProgressionHistory } = useProgression();
-  const [badgeCategory, setBadgeCategory] = useState<'all' | 'xp' | 'level' | 'streak' | 'protocol' | 'action'>('all');
+  const [badgeCategory, setBadgeCategory] = useState<'all' | 'xp' | 'level' | 'streak' | 'protocol' | 'action' | 'arise' | 'comms'>('all');
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // AI Rank Calibration Insights & Log Audit state
@@ -172,10 +174,74 @@ export function RankAndRewards() {
     : 100;
 
   const TitleIcon = thisTitle.icon;
-
+  const hunterInfo = getHunterRankInfo(globalLvl);
+  const trackCfg = getTrackConfig(state.userTrack);
+  const uid = state.userId || state.displayName || 'operator';
+  const workoutCount = (() => {
+    try {
+      const ledger = Array.isArray(state.settings?.healthLedger)
+        ? state.settings.healthLedger
+        : JSON.parse(localStorage.getItem(`quantum_health_ledger_${uid}`) || '[]');
+      return Array.isArray(ledger)
+        ? ledger.filter((e: any) => e?.category === 'workout' || e?.category === 'protocol').length
+        : 0;
+    } catch { return 0; }
+  })();
+  const ariseProf = state.settings?.ariseProfile || {};
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 py-6 space-y-6 pb-32 md:pb-24">
+
+      {/* ── ARISE HUNTER STATUS WINDOW ──────────────────────────────────────── */}
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="rounded-3xl bg-gradient-to-br from-[#071024] via-[#070911] to-[#0b0d17] border border-blue-500/35 p-6 shadow-[0_0_35px_rgba(59,130,246,0.12)]"
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.22em] text-blue-400">
+              <span>ARISE STATUS WINDOW</span>
+              <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300">{trackCfg.badge}</span>
+            </div>
+            <h2 className="text-xl md:text-2xl font-black text-white uppercase tracking-tight">
+              {state.displayName || 'Hunter'} · <span className="text-blue-400">{hunterInfo.hunterTitle}</span>
+            </h2>
+            <p className="text-xs text-white/60">
+              Class: <span className="text-white font-bold">{trackCfg.classTitle}</span>
+              {' · '}Height: <span className="text-white font-mono">{ariseProf.heightCm || 175} cm</span>
+              {' · '}Weight: <span className="text-white font-mono">{ariseProf.weightKg || 75} → {ariseProf.targetWeightKg || 70} kg</span>
+            </p>
+          </div>
+
+          <div className="grid grid-cols-4 gap-3 sm:gap-5 shrink-0">
+            <div className="flex flex-col items-center">
+              <div className="w-14 h-14 rounded-full border-2 border-blue-400/60 bg-blue-500/10 flex items-center justify-center text-xl font-black text-blue-300">
+                {hunterInfo.hunterGrade}
+              </div>
+              <span className="text-[10px] font-bold text-white/60 mt-1">Rank</span>
+            </div>
+            <div className="flex flex-col items-center">
+              <div className="w-14 h-14 rounded-full border-2 border-cyan-400/60 bg-cyan-500/10 flex items-center justify-center text-lg font-black text-cyan-300 font-mono">
+                {globalLvl}
+              </div>
+              <span className="text-[10px] font-bold text-white/60 mt-1">Level</span>
+            </div>
+            <div className="flex flex-col items-center">
+              <div className="w-14 h-14 rounded-full border-2 border-purple-400/60 bg-purple-500/10 flex items-center justify-center text-lg font-black text-purple-300 font-mono gap-0.5">
+                <Dumbbell size={13} className="text-purple-400" />{workoutCount}
+              </div>
+              <span className="text-[10px] font-bold text-white/60 mt-1">Workouts</span>
+            </div>
+            <div className="flex flex-col items-center">
+              <div className="w-14 h-14 rounded-full border-2 border-amber-400/60 bg-amber-500/10 flex items-center justify-center text-lg font-black text-amber-300 font-mono gap-0.5">
+                <Flame size={13} className="text-amber-400" />{state.streakCount || 0}
+              </div>
+              <span className="text-[10px] font-bold text-white/60 mt-1">Streak</span>
+            </div>
+          </div>
+        </div>
+      </motion.div>
 
       {/* ── HERO: Current Title & Level ─────────────────────────────────────── */}
       <motion.div
@@ -352,7 +418,7 @@ export function RankAndRewards() {
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.1 }}
-        className="grid grid-cols-2 md:grid-cols-4 gap-3"
+        className="grid grid-cols-2 md:grid-cols-5 gap-3"
       >
         {PILLARS.map(p => {
           const pXp   = state.xp[p.key] ?? 0;
@@ -495,6 +561,8 @@ export function RankAndRewards() {
         <div className="flex items-center gap-2 overflow-x-auto pb-3 mb-5 scrollbar-none border-b border-white/5">
           {[
             { id: 'all', label: `All (${BADGES.length})` },
+            { id: 'arise', label: 'Arise Body' },
+            { id: 'comms', label: 'Comms & Pitch' },
             { id: 'xp', label: 'XP Milestones' },
             { id: 'level', label: 'Level Ranks' },
             { id: 'streak', label: 'Streaks' },

@@ -33,8 +33,9 @@ import {
   checkBadgeTriggers,
   type Badge,
 } from '../lib/progression';
+import { normalizeUserTrack, type UserTrack } from '../lib/trackConfig';
 
-export type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind';
+export type Pillar = 'Study' | 'Health' | 'Finance' | 'Mind' | 'Comms';
 
 export {
   MIN_LEVEL,
@@ -78,6 +79,7 @@ interface ProgressionState {
   theme: string;
   baselineLevel: number;
   timetableXpClaims: Record<string, string[]>;
+  userTrack: UserTrack;
   settings?: any;
   earnedBadgeIds: string[];
 }
@@ -125,7 +127,7 @@ export function getRank(totalLevel: number): string {
   return getRankForLevel(totalLevel);
 }
 
-const EMPTY_PILLAR_XP: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0 };
+const EMPTY_PILLAR_XP: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0, Comms: 0 };
 
 // ── Get user from local session (no HTTP call, never 403s) ─────────────────
 async function getSessionUser() {
@@ -306,9 +308,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
       if (!cancelled && profile) {
         const dbTotalXp = Number(profile.total_xp) || 0;
-        const dbPillarXp = (profile.pillar_xp && typeof profile.pillar_xp === 'object')
-          ? (profile.pillar_xp as Record<Pillar, number>)
-          : EMPTY_PILLAR_XP;
+        const dbPillarXp: Record<Pillar, number> = {
+          ...EMPTY_PILLAR_XP,
+          ...((profile.pillar_xp && typeof profile.pillar_xp === 'object') ? (profile.pillar_xp as Partial<Record<Pillar, number>>) : {}),
+        };
         const dbStreak = Number(profile.streak_count) || 0;
         const dbLastAct = profile.last_activity_date ?? null;
         const dbRole = (profile.role as 'user' | 'admin') ?? 'user';
@@ -405,13 +408,6 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
             );
           }
-          const badgeNames = newBadgeIds
-            .map(id => BADGES.find(b => b.id === id)?.name || id)
-            .slice(0, 3)
-            .join(', ');
-          const extraCount = newBadgeIds.length > 3 ? ` +${newBadgeIds.length - 3} more` : '';
-          toast.success(`🏆 ${newBadgeIds.length} Badge(s) Unlocked: ${badgeNames}${extraCount}`, { duration: 5000 });
-          notifier.recordEvent('Badges Unlocked', `${badgeNames}${extraCount}`, 'badge-unlock');
         }
 
         setEarnedBadgeIds(badgeIds);
@@ -472,14 +468,15 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
                 ? Number(dbSettings.streakShields)
                 : Math.min(3, Math.floor(dbStreak / 7));
               const missedDays = diffDays - 1;
+              const shieldCoverDays = currentShields > 0 ? 1 : 0;
 
-              if (missedDays > currentShields) {
-                const unshieldedDays = missedDays - currentShields;
+              if (missedDays > shieldCoverDays) {
+                const unshieldedDays = missedDays - shieldCoverDays;
                 // Decay 25 XP per pillar per unshielded day, capped at 100 XP max per pillar
                 const decayPerPillar = Math.min(100, unshieldedDays * 25);
                 let decayTotal = 0;
                 const decayedPillars = { ...dbPillarXp };
-                (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).forEach(p => {
+                (['Study', 'Health', 'Finance', 'Mind', 'Comms'] as Pillar[]).forEach(p => {
                   const curr = decayedPillars[p] || 0;
                   const nextVal = Math.max(0, curr - decayPerPillar);
                   decayTotal += (curr - nextVal);
@@ -1155,6 +1152,11 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(`quantum_badges_${uid}`, JSON.stringify([]));
       localStorage.setItem(`quantum_xp_claims_${uid}`, JSON.stringify({}));
       localStorage.setItem(`quantum_theme_${uid}`, cleanSettings.theme);
+      localStorage.removeItem(`quantum_progression_${uid}`);
+      localStorage.removeItem(`quantum_local_activity_${uid}`);
+      localStorage.removeItem(`quantum_pulse_logs_${uid}`);
+      localStorage.removeItem(`quantum_pulse_xplocks_${uid}`);
+      notifier.clearHistory();
       
       localStorage.removeItem(`quantum_active_session_${uid}`);
       const todayStr = format(new Date(), 'yyyy-MM-dd');
@@ -1169,10 +1171,18 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
     if (uid && supabase && uid !== 'default') {
       try {
-        await supabase.from('user_earned_badges').delete().eq('user_id', uid);
-        await supabase.from('daily_completions').delete().eq('user_id', uid);
-        await supabase.from('executions').delete().eq('user_id', uid);
-        await supabase.from('daily_bonus_log').delete().eq('user_id', uid);
+        await Promise.all([
+          supabase.from('activity_logs').delete().eq('user_id', uid),
+          supabase.from('daily_activity').delete().eq('user_id', uid),
+          supabase.from('user_earned_badges').delete().eq('user_id', uid),
+          supabase.from('user_rewards').delete().eq('user_id', uid),
+          supabase.from('daily_completions').delete().eq('user_id', uid),
+          supabase.from('executions').delete().eq('user_id', uid),
+          supabase.from('daily_bonus_log').delete().eq('user_id', uid),
+          supabase.from('practice_submissions').delete().eq('user_id', uid),
+          supabase.from('logic_xp').delete().eq('user_id', uid),
+          supabase.from('habit_logs').delete().eq('user_id', uid),
+        ]);
         
         await supabase.from('profiles').update({
           total_xp: 0,
@@ -1181,7 +1191,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           last_activity_date: null,
           settings: cleanSettings
         }).eq('id', uid);
-        toast.success("Progression matrix reset to 0 XP.");
+        toast.success("Clean Reset Complete: Level 1 (0 XP).");
       } catch (e) {
         console.error("Failed to reset database progression:", e);
         toast.error("Cloud reset failed, local reset applied.");
@@ -1374,7 +1384,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           lastActivityDate: lastActivityRef.current,
         });
         localStorage.setItem(`quantum_progression_${activeUid}`, progPayload);
-        localStorage.setItem('quantum_progression_default', progPayload);
+        if (!isAuthenticatedUid(activeUid)) {
+          localStorage.setItem('quantum_progression_default', progPayload);
+        }
       } catch {}
 
       const primaryPillar = typeof target === 'string' ? target : 'Mind';
@@ -1552,7 +1564,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           if (xp > 0 && ex.status === 'completed' && exDate && title) {
             const token = title.slice(0, Math.min(18, title.length));
             if (!hasLogMatch(exDate, token) && !hasLogMatch(exDate, 'Timetable Block') && !hasLogMatch(exDate, 'Routine Task')) {
-              const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(ex.pillar)
+              const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind', 'Comms'] as const).includes(ex.pillar)
                 ? ex.pillar
                 : 'Mind';
               missingLogInserts.push({
@@ -1597,7 +1609,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             getLocalDateString(new Date(m.created_at)) === exDate && m.action_type.toLowerCase().includes(token.toLowerCase())
           );
           if (!alreadyLoggedInPending && !hasLogMatch(exDate, token) && !hasLogMatch(exDate, rawTaskId)) {
-            const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(matchedTask?.pillar)
+            const validPillar: Pillar = (['Study', 'Health', 'Finance', 'Mind', 'Comms'] as const).includes(matchedTask?.pillar)
               ? matchedTask.pillar
               : 'Mind';
             missingLogInserts.push({
@@ -1628,10 +1640,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         }
 
         // 4. Reconcile profiles.total_xp & pillar_xp against net sum(activity_logs.xp_earned)
+        // IMPORTANT: Never clamp negative deduction pillars UP before summing, otherwise legitimate deductions
+        // (e.g. -142 XP) create phantom "+142 XP recovered" loops on every reload!
         const allLogs = [...dbLogs, ...missingLogInserts];
-        const ledgerByPillar: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0 };
+        const ALL_P: Pillar[] = ['Study', 'Health', 'Finance', 'Mind', 'Comms'];
+        const ledgerByPillar: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0, Comms: 0 };
         for (const row of allLogs) {
-          const p = (['Study', 'Health', 'Finance', 'Mind'] as const).includes(row.pillar)
+          const p = (ALL_P as readonly string[]).includes(row.pillar)
             ? (row.pillar as Pillar)
             : 'Mind';
           ledgerByPillar[p] = (ledgerByPillar[p] || 0) + (Number(row.xp_earned) || 0);
@@ -1642,22 +1657,34 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           Health: Number(profRes.data?.pillar_xp?.Health ?? pillarXpRef.current.Health) || 0,
           Finance: Number(profRes.data?.pillar_xp?.Finance ?? pillarXpRef.current.Finance) || 0,
           Mind: Number(profRes.data?.pillar_xp?.Mind ?? pillarXpRef.current.Mind) || 0,
+          Comms: Number(profRes.data?.pillar_xp?.Comms ?? pillarXpRef.current.Comms) || 0,
         };
-        const currentTotal = Number(profRes.data?.total_xp ?? totalXpRef.current) || 0;
+        const currentTotal = Math.max(0, Number(profRes.data?.total_xp ?? totalXpRef.current) || 0);
+        const netLedgerTotal = Math.max(0, allLogs.reduce((acc, r) => acc + (Number(r.xp_earned) || 0), 0));
+
+        // True reconciled total only rises if verified activity_logs net sum genuinely exceeds profile total_xp
+        const reconciledTotal = Math.max(currentTotal, netLedgerTotal);
+        const recoveredXp = Math.max(0, reconciledTotal - currentTotal);
 
         const reconciledPillars: Record<Pillar, number> = { ...currentPillars };
-        (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).forEach(p => {
-          reconciledPillars[p] = Math.max(0, currentPillars[p], ledgerByPillar[p]);
-        });
-
-        let pillarSum = reconciledPillars.Study + reconciledPillars.Health + reconciledPillars.Finance + reconciledPillars.Mind;
-        const netLedgerTotal = Math.max(0, allLogs.reduce((acc, r) => acc + (Number(r.xp_earned) || 0), 0));
-        const reconciledTotal = Math.max(currentTotal, netLedgerTotal, pillarSum);
-        if (reconciledTotal > pillarSum) {
-          reconciledPillars.Mind = (reconciledPillars.Mind || 0) + (reconciledTotal - pillarSum);
-          pillarSum = reconciledTotal;
+        if (recoveredXp > 0) {
+          ALL_P.forEach(p => {
+            reconciledPillars[p] = Math.max(currentPillars[p], Math.max(0, ledgerByPillar[p]));
+          });
+          // Cap total pillars sum to reconciledTotal if deductions left one pillar higher
+          let sumP = ALL_P.reduce((acc, p) => acc + reconciledPillars[p], 0);
+          if (sumP > reconciledTotal) {
+            const scale = reconciledTotal / sumP;
+            ALL_P.forEach(p => {
+              reconciledPillars[p] = Math.floor(reconciledPillars[p] * scale);
+            });
+            sumP = ALL_P.reduce((acc, p) => acc + reconciledPillars[p], 0);
+          }
+          if (reconciledTotal > sumP) {
+            reconciledPillars.Mind = (reconciledPillars.Mind || 0) + (reconciledTotal - sumP);
+          }
         }
-        const recoveredXp = Math.max(0, reconciledTotal - currentTotal);
+
         const oldLevel = calculateLevel(currentTotal, baselineLevelRef.current);
         const newLevel = calculateLevel(reconciledTotal, baselineLevelRef.current);
 
@@ -1835,7 +1862,8 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           reconciledPillars.Study !== currentPillars.Study ||
           reconciledPillars.Health !== currentPillars.Health ||
           reconciledPillars.Finance !== currentPillars.Finance ||
-          reconciledPillars.Mind !== currentPillars.Mind
+          reconciledPillars.Mind !== currentPillars.Mind ||
+          reconciledPillars.Comms !== currentPillars.Comms
         ) {
           setPillarXp(reconciledPillars);
           setTotalXp(reconciledTotal);
@@ -1877,7 +1905,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
             settings: cleanSettings,
           }).eq('id', userId);
 
-          if (streakDelta !== 0) {
+          if (!silent && streakDelta !== 0) {
             notifier.recordEvent(
               streakDelta > 0 ? 'Streak Restored (50%+ Rule)' : 'Streak Calibrated (50%+ Rule)',
               streakDelta > 0
@@ -1905,14 +1933,16 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               pillar: 'Mind',
               created_at: markerTs,
             });
-            notifier.recordEvent(
-              'XP Restored from Ledger',
-              `+${recoveredXp} XP reconciled (Balance: ${reconciledTotal.toLocaleString()} XP · Lvl ${newLevel} ${getRankForLevel(newLevel)})`,
-              'reconcile'
-            );
+            if (!silent) {
+              notifier.recordEvent(
+                'XP Restored from Ledger',
+                `+${recoveredXp} XP reconciled (Balance: ${reconciledTotal.toLocaleString()} XP · Lvl ${newLevel} ${getRankForLevel(newLevel)})`,
+                'reconcile'
+              );
+            }
           }
 
-          if (newLevel > oldLevel) {
+          if (!silent && newLevel > oldLevel) {
             const newRank = getRankForLevel(newLevel);
             confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
             setLevelUpData({ pillar: 'Global', newLevel, newRank });
@@ -1940,9 +1970,11 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
               reconcileBadges.map(b => ({ user_id: userId, badge_id: b.id, earned_at: new Date().toISOString() })),
               { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
             );
-            const names = reconcileBadges.map(b => b.name).slice(0, 3).join(', ');
-            toast.success(`🏆 ${reconcileBadges.length} Badge(s) Unlocked: ${names}`, { duration: 5000 });
-            notifier.recordEvent('Badges Unlocked', names, 'badge-unlock');
+            if (!silent) {
+              const names = reconcileBadges.map(b => b.name).slice(0, 3).join(', ');
+              toast.success(`🏆 ${reconcileBadges.length} Badge(s) Unlocked: ${names}`, { duration: 5000 });
+              notifier.recordEvent('Badges Unlocked', names, 'badge-unlock');
+            }
           }
         }
 
@@ -1983,7 +2015,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!loading && supabase && userIdRef.current && !hasAutoReconciledRef.current) {
       hasAutoReconciledRef.current = true;
-      void reconcileProgressionHistory(false);
+      void reconcileProgressionHistory(true);
     }
   }, [loading, reconcileProgressionHistory]);
 
@@ -1997,6 +2029,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     Health: calculateLevel(pillarXp.Health, baselineLevel),
     Finance: calculateLevel(pillarXp.Finance, baselineLevel),
     Mind: calculateLevel(pillarXp.Mind, baselineLevel),
+    Comms: calculateLevel(pillarXp.Comms || 0, baselineLevel),
   };
 
   const globalLevel = calculateLevel(totalXp, baselineLevel);
@@ -2022,6 +2055,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           theme,
           baselineLevel,
           timetableXpClaims,
+          userTrack: normalizeUserTrack(settings?.userTrack),
           settings,
           earnedBadgeIds
         },

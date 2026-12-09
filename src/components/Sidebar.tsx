@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { DatabaseBackup, Check, Target, LogOut, Settings, User, Eye, EyeOff, Zap, BrainCircuit, Menu, X, Trophy, TrendingUp, Activity, SlidersHorizontal, Film, Compass, HeartPulse, Sparkles } from 'lucide-react';
+import { DatabaseBackup, Check, Target, LogOut, Settings, User, Eye, EyeOff, Zap, BrainCircuit, Menu, X, Trophy, TrendingUp, SlidersHorizontal, Film, HeartPulse } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { audio } from '../lib/audio';
@@ -277,17 +277,13 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
   };
 
   const navItems = [
-    { id: 'dashboard',         icon: Zap,                label: 'Command Deck' },
-    { id: 'targets',           icon: Compass,            label: 'Vision & Goals' },
-    { id: 'lab',               icon: HeartPulse,         label: 'Health Lab' },
-    { id: 'videos',            icon: Film,               label: 'Reels Vault' },
-    { id: 'practice',          icon: BrainCircuit,       label: 'The Arena' },
-    { id: 'engagement',        icon: Activity,           label: 'Engagement' },
-    { id: 'analytics',         icon: TrendingUp,         label: 'Analytics' },
-    { id: 'vault',             icon: TrendingUp,         label: 'Pulse & Vault' },
-    { id: 'ai_counsel',        icon: Sparkles,           label: 'AI Counsel' },
-    { id: 'rank',              icon: Trophy,             label: 'Ascension' },
-    { id: 'strategic_control', icon: SlidersHorizontal,  label: 'Settings' },
+    { id: 'dashboard',         icon: Zap,                label: 'Command Deck',   matches: ['dashboard'] },
+    { id: 'lab',               icon: HeartPulse,         label: 'Body & Arise',   matches: ['lab'] },
+    { id: 'practice',          icon: BrainCircuit,       label: 'Skill & Comms',  matches: ['practice'] },
+    { id: 'vault',             icon: TrendingUp,         label: 'Wealth Vault',   matches: ['vault'] },
+    { id: 'targets',           icon: Trophy,             label: 'Vision & Ranks', matches: ['targets', 'rank', 'analytics', 'engagement'] },
+    { id: 'videos',            icon: Film,               label: 'Mindset & Reels',matches: ['videos', 'reels', 'thoughts'] },
+    { id: 'strategic_control', icon: SlidersHorizontal,  label: 'Settings & AI',  matches: ['strategic_control', 'control_room', 'ai_counsel'] },
   ];
 
 
@@ -307,7 +303,7 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
           <div className="hidden md:flex flex-col items-center space-y-4 w-full px-2">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const isActive = currentView === item.id;
+              const isActive = item.matches.includes(currentView);
               return (
                 <button
                   key={item.id}
@@ -339,7 +335,7 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
             <div className="flex-1 flex items-center px-4 h-full overflow-x-auto no-scrollbar space-x-1 scroll-smooth">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const isActive = currentView === item.id;
+                const isActive = item.matches.includes(currentView);
                 return (
                   <button
                     key={item.id}
@@ -479,7 +475,7 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
                   <p className="text-[10px] text-textMuted uppercase tracking-widest font-black mb-1 opacity-40">Protocols</p>
                   {navItems.map((item, idx) => {
                     const Icon = item.icon;
-                    const isActive = currentView === item.id;
+                    const isActive = item.matches.includes(currentView);
                     return (
                       <motion.button
                         initial={{ opacity: 0, x: 10 }}

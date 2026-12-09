@@ -5,7 +5,7 @@ import {
   BookOpen, Dumbbell, Briefcase, Brain, Trophy,
   Droplets, Moon, Scale, Sparkles, X,
   Calendar, HeartPulse, Clock, Lightbulb, Copy, Film, AlertTriangle,
-  Anchor, ShieldAlert
+  Anchor, ShieldAlert, Mic
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useEngagement } from '../hooks/useEngagement';
@@ -455,6 +455,7 @@ const PILLAR_CONFIG: Record<Pillar, { color: string; bg: string; border: string;
   Health:  { color: '#10b981', bg: 'bg-emerald-500/10', border: 'border-emerald-500/30', text: 'text-emerald-400', icon: Dumbbell },
   Finance: { color: '#f59e0b', bg: 'bg-amber-500/10',   border: 'border-amber-500/30',   text: 'text-amber-400',   icon: Briefcase },
   Mind:    { color: '#8b5cf6', bg: 'bg-purple-500/10',  border: 'border-purple-500/30',  text: 'text-purple-400',  icon: Brain },
+  Comms:   { color: '#06b6d4', bg: 'bg-cyan-500/10',    border: 'border-cyan-500/30',    text: 'text-cyan-400',    icon: Mic },
 };
 
 const DEFAULT_HABITS: QuantumHabit[] = [

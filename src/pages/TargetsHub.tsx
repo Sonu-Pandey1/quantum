@@ -3,11 +3,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Target, Compass, Sparkles, TrendingUp, 
   Dumbbell, BookOpen, Briefcase, Brain, Plus, Trash2, 
-  Check, Edit3
+  Check, Edit3, Mic
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useTimetable } from '../hooks/useTimetable';
 import { isAuthenticatedUid } from '../lib/utils';
+import { getTrackConfig } from '../lib/trackConfig';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 
@@ -29,27 +30,32 @@ export interface PillarMilestone {
   completed: boolean;
 }
 
-const DEFAULT_VISION: MacroVision = {
-  careerTarget: 'Senior High-Income Engineer / Builder',
-  monthlyIncomeGoal: '$5,000 / month',
-  physicalTarget: '72 kg, 12% Body Fat, Daily High Energy',
-  mindTarget: 'Deep Focus Sovereignty, Zero Doom-Scrolling'
-};
-
-const DEFAULT_MILESTONES: PillarMilestone[] = [
-  { id: 'm-1', pillar: 'Study', title: 'Complete 100 Logic & Coding Challenges', currentValue: 0, targetValue: 100, unit: 'Problems', deadlineDays: 90, completed: false },
-  { id: 'm-2', pillar: 'Health', title: 'Consistent Gym Workouts (5x/week)', currentValue: 0, targetValue: 60, unit: 'Sessions', deadlineDays: 90, completed: false },
-  { id: 'm-3', pillar: 'Finance', title: 'Build & Ship 3 Monetizable Portfolio Assets', currentValue: 0, targetValue: 3, unit: 'Projects', deadlineDays: 90, completed: false },
-  { id: 'm-4', pillar: 'Mind', title: 'Maintain Safe Reel Quota (< 3 reels/day)', currentValue: 0, targetValue: 30, unit: 'Clean Days', deadlineDays: 30, completed: false },
-];
-
 export function TargetsHub({ onBack }: { onBack?: () => void }) {
   const { state, updateProfile } = useProgression();
   const userId = state.userId || state.displayName || 'default';
   const { tasks } = useTimetable(userId, state.settings?.timetable);
+  const trackConfig = getTrackConfig(state.userTrack);
+
+  const trackDefaultVision: MacroVision = {
+    careerTarget: trackConfig.visionTitle,
+    monthlyIncomeGoal: '$3,000 / month Savings & Runway',
+    physicalTarget: 'Daily Arise Training & Target Weight',
+    mindTarget: trackConfig.visionSubtitle,
+  };
+
+  const trackDefaultMilestones: PillarMilestone[] = trackConfig.milestones.map((m, idx) => ({
+    id: `m-${state.userTrack}-${idx + 1}`,
+    pillar: m.pillar,
+    title: m.title,
+    currentValue: 0,
+    targetValue: m.target,
+    unit: m.unit,
+    deadlineDays: 90,
+    completed: false,
+  }));
 
   const [vision, setVision] = useState<MacroVision>(() => {
-    return state.settings?.targetsVision || DEFAULT_VISION;
+    return state.settings?.targetsVision || trackDefaultVision;
   });
 
   const [milestones, setMilestones] = useState<PillarMilestone[]>(() => {
@@ -65,7 +71,7 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return DEFAULT_MILESTONES;
+    return trackDefaultMilestones;
   });
 
   useEffect(() => {
@@ -198,12 +204,13 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
     Health: { text: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20', icon: Dumbbell },
     Finance: { text: 'text-amber-400', bg: 'bg-amber-500/10', border: 'border-amber-500/20', icon: Briefcase },
     Mind: { text: 'text-purple-400', bg: 'bg-purple-500/10', border: 'border-purple-500/20', icon: Brain },
+    Comms: { text: 'text-cyan-400', bg: 'bg-cyan-500/10', border: 'border-cyan-500/20', icon: Mic },
   };
 
   // AI Alignment Audit
   const auditResults = useMemo(() => {
     const timetablePillars = tasks.map((t: any) => t.pillar || 'Mind');
-    const missingPillars = (['Study', 'Health', 'Finance', 'Mind'] as Pillar[]).filter(
+    const missingPillars = (['Study', 'Health', 'Finance', 'Mind', 'Comms'] as Pillar[]).filter(
       p => !timetablePillars.includes(p)
     );
     return {
@@ -442,9 +449,10 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
                     className="w-full px-3 py-2 rounded-xl bg-surfaceHighlight border border-white/10 text-xs text-textMain focus:border-primary focus:outline-none"
                   >
                     <option value="Study">Study</option>
-                    <option value="Health">Health</option>
+                    <option value="Health">Body / Health</option>
                     <option value="Finance">Finance</option>
                     <option value="Mind">Mind</option>
+                    <option value="Comms">Comms & Pitch</option>
                   </select>
                 </div>
                 <div>
@@ -588,7 +596,7 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
             </span>
             <p className="text-xs text-textMain font-medium mt-0.5">
               {auditResults.isBalanced
-                ? `All 4 Pillars are represented across your ${auditResults.totalTasks} timetable tasks. Alignment is 100% optimal!`
+                ? `All 5 Pillars (Mind, Body, Finance, Study, Comms) are represented across your ${auditResults.totalTasks} timetable tasks!`
                 : `Warning: Your timetable is missing blocks for [${auditResults.missingPillars.join(', ')}]. Add at least 1 task for each pillar to ensure balanced growth.`}
             </p>
           </div>

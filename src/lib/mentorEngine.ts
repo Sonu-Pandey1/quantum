@@ -186,16 +186,17 @@ export function generateMentorTelemetry(opts: {
   const activeBlock = getActiveBlockStatus(tasks, completions);
 
   // 2. Evaluate Pillar Balance & Bottleneck
-  const pillars: Pillar[] = ['Study', 'Health', 'Finance', 'Mind'];
+  const pillars: Pillar[] = ['Study', 'Health', 'Finance', 'Mind', 'Comms'];
   const sortedPillars = [...pillars].sort((a, b) => (levels[a] || 0) - (levels[b] || 0));
   const bottleneckPillar = sortedPillars[0];
   const strongestPillar = sortedPillars[sortedPillars.length - 1];
 
   const pillarAdvice: Record<Pillar, string> = {
-    Study: 'Prioritize deep logic or technical modules to upgrade market value.',
+    Study: 'Prioritize deep study or skill blocks to compound real-world competence.',
     Health: 'Execute physical movement floor to rebuild energy reserves and metabolic output.',
-    Finance: 'Focus on 1 actionable career milestone or portfolio asset today.',
-    Mind: 'Guard cognitive energy, avoid dopamine traps, and maintain focus discipline.'
+    Finance: 'Focus on 1 actionable financial audit or high-value career milestone today.',
+    Mind: 'Guard cognitive energy, avoid dopamine traps, and maintain focus discipline.',
+    Comms: 'Complete a 60-90s guided speaking or presentation rehearsal in the Comms Dojo.'
   };
 
   const pillarDiagnostic: MentorPillarDiagnostic = {
@@ -347,6 +348,17 @@ export function getBareMinimumProtocol(pillar: Pillar = 'Health'): {
         'Box breathing: 4s inhale, 4s hold, 4s exhale, 4s hold (4 rounds).',
         'Reflect: What is the 1 thing that truly matters today?',
         'Identity secured: Calm sovereignty restored.'
+      ],
+      xpAward: 25
+    },
+    Comms: {
+      title: '3-Minute Clarity & Vocal Drill',
+      durationMinutes: 3,
+      instructions: [
+        'Stand tall and take 3 slow breaths to lower vocal tension.',
+        'Speak for 60 seconds using PREP (Point -> Reason -> Example -> Point).',
+        'Aim for calm pacing without filler words.',
+        'Identity secured: Articulation sharpened.'
       ],
       xpAward: 25
     }

@@ -121,6 +121,73 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
           onNavigateToDashboard={() => setCurrentView('dashboard')}
           onNavigateToThoughts={() => setCurrentView('thoughts')}
         />
+
+        {/* Grouped Navigation Sub-Tabs for consolidated sections */}
+        {['targets', 'rank', 'analytics', 'engagement'].includes(currentView) && (
+          <div className="flex items-center gap-2 px-4 md:px-8 py-2.5 border-b border-white/10 bg-surface/30 overflow-x-auto no-scrollbar shrink-0">
+            {[
+              { id: 'targets', label: '🎯 Targets & Milestones' },
+              { id: 'rank', label: '🏆 Hunter Ranks & Badges' },
+              { id: 'engagement', label: '📋 Activity & Engagement Logs' },
+              { id: 'analytics', label: '📈 Analytics Matrix' },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setCurrentView(tab.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider whitespace-nowrap transition-all ${
+                  currentView === tab.id
+                    ? 'bg-primary text-white shadow-[0_0_15px_rgba(59,130,246,0.25)]'
+                    : 'bg-white/5 text-textMuted hover:text-textMain'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {['videos', 'reels', 'thoughts'].includes(currentView) && (
+          <div className="flex items-center gap-2 px-4 md:px-8 py-2.5 border-b border-white/10 bg-surface/30 overflow-x-auto no-scrollbar shrink-0">
+            {[
+              { id: 'videos', label: '🎬 Reels Vault (-15 XP Guard)' },
+              { id: 'thoughts', label: '💡 Daily Mindset Reflections' },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setCurrentView(tab.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider whitespace-nowrap transition-all ${
+                  (tab.id === 'videos' ? currentView === 'videos' || currentView === 'reels' : currentView === tab.id)
+                    ? 'bg-primary text-white shadow-[0_0_15px_rgba(59,130,246,0.25)]'
+                    : 'bg-white/5 text-textMuted hover:text-textMain'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {['strategic_control', 'ai_counsel', 'control_room'].includes(currentView) && (
+          <div className="flex items-center gap-2 px-4 md:px-8 py-2.5 border-b border-white/10 bg-surface/30 overflow-x-auto no-scrollbar shrink-0">
+            {[
+              { id: 'strategic_control', label: '⚙️ Track, Schedule & Reset' },
+              { id: 'ai_counsel', label: '🤖 AI Counsel' },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setCurrentView(tab.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider whitespace-nowrap transition-all ${
+                  (tab.id === 'strategic_control' ? currentView === 'strategic_control' || currentView === 'control_room' : currentView === tab.id)
+                    ? 'bg-primary text-white shadow-[0_0_15px_rgba(59,130,246,0.25)]'
+                    : 'bg-white/5 text-textMuted hover:text-textMain'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <React.Suspense fallback={<ViewLoader />}>
           <AnimatePresence mode="wait">
           {currentView === 'dashboard' ? (

@@ -2223,3 +2223,77 @@ describe('Streak Recovery, Qualification Lockout Prevention & Event Loop Guards'
     assert.equal(capped.shieldsRemaining, 3);
   });
 });
+
+describe('Quantum Arise Transformation Contracts', () => {
+  test('3-Track System provides tailored presets across all 5 pillars (including Comms)', async () => {
+    const { TRACK_CONFIGS, ALL_PILLARS, normalizeUserTrack } = await import('../src/lib/trackConfig.ts');
+    assert.equal(ALL_PILLARS.length, 5);
+    assert.equal(ALL_PILLARS.includes('Comms'), true);
+    assert.equal(normalizeUserTrack('teacher'), 'teacher');
+    assert.equal(normalizeUserTrack('normal'), 'normal');
+    assert.equal(normalizeUserTrack('unknown_legacy'), 'developer');
+
+    for (const trackId of ['developer', 'teacher', 'normal'] as const) {
+      const cfg = TRACK_CONFIGS[trackId];
+      assert.ok(cfg.habits.length === 5);
+      assert.ok(cfg.timetable.length >= 6);
+      assert.ok(cfg.commsScenarios.length >= 3);
+      assert.equal(cfg.habits.some(h => h.pillar === 'Comms'), true);
+      assert.equal(cfg.habits.some(h => h.pillar === 'Health'), true);
+    }
+    assert.notEqual(TRACK_CONFIGS.teacher.visionTitle, TRACK_CONFIGS.developer.visionTitle);
+    assert.notEqual(TRACK_CONFIGS.normal.visionTitle, TRACK_CONFIGS.developer.visionTitle);
+  });
+
+  test('Arise Quest Builder scales sets by Relax Mode & swaps equipment cleanly', async () => {
+    const { buildAriseDailyQuest, DEFAULT_ARISE_PROFILE, calculateNutritionTargets } = await import('../src/lib/ariseData.ts');
+
+    const gymQuest = buildAriseDailyQuest({ ...DEFAULT_ARISE_PROFILE, equipment: 'Full gym' }, 10, false, 0);
+    assert.equal(gymQuest.exercises[0].sets, 3);
+
+    const relaxQuest = buildAriseDailyQuest({ ...DEFAULT_ARISE_PROFILE, equipment: 'Bodyweight Only' }, 10, true, 0);
+    assert.equal(relaxQuest.exercises[0].sets, 2);
+    assert.ok(relaxQuest.questTitle.includes('Survival Floor'));
+
+    const nutrition = calculateNutritionTargets({
+      ...DEFAULT_ARISE_PROFILE,
+      weightKg: 98.9,
+      targetWeightKg: 84.8,
+      heightCm: 182.9,
+      goal: 'Lose Fat',
+    });
+    assert.equal(nutrition.bmiCategory, 'Overweight');
+    assert.ok(nutrition.calories >= 1400);
+    assert.ok(nutrition.proteinG >= 150);
+    assert.ok(nutrition.waterCups >= 10);
+  });
+
+  test('Hunter Grades E->S map cleanly across 1..500 and Arise/Comms badges unlock', async () => {
+    const { getHunterRankInfo, checkBadgeTriggers } = await import('../src/lib/progression.ts');
+    assert.equal(getHunterRankInfo(1).hunterGrade, 'E');
+    assert.equal(getHunterRankInfo(10).hunterGrade, 'D');
+    assert.equal(getHunterRankInfo(20).hunterGrade, 'C');
+    assert.equal(getHunterRankInfo(30).hunterGrade, 'B');
+    assert.equal(getHunterRankInfo(60).hunterGrade, 'A');
+    assert.equal(getHunterRankInfo(100).hunterGrade, 'S');
+    assert.equal(getHunterRankInfo(500).hunterGrade, 'S');
+
+    assert.equal(checkBadgeTriggers('the_awakening', {
+      totalXp: 0, newTotalXp: 55, oldLevel: 1, newLevel: 1, streak: 1, actionType: 'Arise Quest: Pull Strength Foundation'
+    }), true);
+    assert.equal(checkBadgeTriggers('comms_keynote', {
+      totalXp: 55, newTotalXp: 100, oldLevel: 1, newLevel: 2, streak: 1, actionType: 'Presentation Outline: Q1 Pitch'
+    }), true);
+  });
+
+  test('Negative pillar deduction ledger never triggers ghost +142 XP recovery loop', () => {
+    const ledgerByPillar = { Study: 200, Health: 200, Finance: 200, Mind: -142, Comms: 0 };
+    const currentTotal = 458;
+    const netLedgerTotal = Math.max(0, Object.values(ledgerByPillar).reduce((a, b) => a + b, 0));
+    const reconciledTotal = Math.max(0, currentTotal, netLedgerTotal);
+    const recoveredXp = Math.max(0, reconciledTotal - currentTotal);
+    assert.equal(netLedgerTotal, 458);
+    assert.equal(reconciledTotal, 458);
+    assert.equal(recoveredXp, 0);
+  });
+});

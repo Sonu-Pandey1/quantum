@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Sparkles, Shield, Flame, Clock, 
   Zap, Brain, Dumbbell, 
-  Briefcase, Heart, X, Compass
+  Briefcase, Heart, X, Compass, Mic
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useTimetable } from '../hooks/useTimetable';
@@ -224,7 +224,8 @@ export function AIMentorWidget({
     Study: Brain,
     Health: Dumbbell,
     Finance: Briefcase,
-    Mind: Heart
+    Mind: Heart,
+    Comms: Mic,
   };
 
   const BottleneckIcon = pillarIcons[telemetry.pillarDiagnostic.bottleneck.pillar] || Brain;
@@ -438,8 +439,8 @@ export function AIMentorWidget({
               </div>
 
               {/* Pillar Selector */}
-              <div className="grid grid-cols-4 gap-2 mb-4">
-                {(['Health', 'Study', 'Finance', 'Mind'] as Pillar[]).map(p => {
+              <div className="grid grid-cols-5 gap-2 mb-4">
+                {(['Health', 'Study', 'Finance', 'Mind', 'Comms'] as Pillar[]).map(p => {
                   const Icon = pillarIcons[p];
                   const isActive = floorPillar === p;
                   return (

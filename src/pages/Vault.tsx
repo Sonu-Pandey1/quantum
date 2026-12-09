@@ -187,6 +187,13 @@ export function Vault() {
     const netWorth = (totalIncome + totalAssets + totalInvestments) - totalExpenses;
     const cashReserve = Math.max(0, totalIncome - totalExpenses);
     const savingsRate = totalIncome > 0 ? Math.max(0, Math.round(((totalIncome - totalExpenses) / totalIncome) * 100)) : 0;
+    const monthsTracked = Math.max(1, Object.keys(byMonth).length);
+    const avgMonthlyExpense = totalExpenses > 0 ? Math.round(totalExpenses / monthsTracked) : 0;
+    const runwayMonths = avgMonthlyExpense > 0
+      ? Number(((cashReserve + totalAssets) / avgMonthlyExpense).toFixed(1))
+      : 0;
+    const expenseRatioPct = totalIncome > 0 ? Math.round((totalExpenses / totalIncome) * 100) : 0;
+    const investRatioPct = totalIncome > 0 ? Math.round((totalInvestments / totalIncome) * 100) : 0;
     const monthlyBreakdown = Object.values(byMonth)
       .sort((a, b) => a.month.localeCompare(b.month))
       .slice(-6)
@@ -206,6 +213,10 @@ export function Vault() {
       netWorth: Math.max(0, netWorth),
       cashReserve,
       savingsRate,
+      avgMonthlyExpense,
+      runwayMonths,
+      expenseRatioPct,
+      investRatioPct,
       monthlyBreakdown,
     };
   }, [entries]);
@@ -417,12 +428,18 @@ export function Vault() {
                 <BarChart3 size={20} />
               </div>
               <div>
-                <h3 className="text-xs font-black text-textMain uppercase tracking-wider">Asset Distribution</h3>
-                <p className="text-[10px] text-textMuted">Live Ledger Balance</p>
+                <h3 className="text-xs font-black text-textMain uppercase tracking-wider">Emergency Runway &amp; 50/30/20 Health</h3>
+                <p className="text-[10px] text-textMuted">
+                  Spend: <span className="text-textMain font-bold">{financials.expenseRatioPct}%</span> · Savings/Invest: <span className="text-emerald-400 font-bold">{financials.savingsRate}%</span> (Target 20%+)
+                </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-6">
+            <div className="flex flex-wrap items-center gap-5">
+              <div>
+                <span className="text-[9px] text-cyan-400 font-bold uppercase block">Runway</span>
+                <span className="text-sm font-black text-cyan-300 font-mono">{financials.runwayMonths} Months</span>
+              </div>
               <div>
                 <span className="text-[9px] text-emerald-400 font-bold uppercase block">Income</span>
                 <span className="text-sm font-black text-textMain">₹{financials.totalIncome.toLocaleString()}</span>

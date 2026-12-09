@@ -1,6 +1,8 @@
 export const MIN_LEVEL = 1;
 export const MAX_LEVEL = 500;
 
+export type HunterGrade = 'E' | 'D' | 'C' | 'B' | 'A' | 'S';
+
 export interface AscensionRankDef {
   name: string;
   level: number;
@@ -8,22 +10,33 @@ export interface AscensionRankDef {
   color: string;
   bg: string;
   border: string;
+  hunterGrade: HunterGrade;
+  hunterTitle: string;
 }
 
 // Single Source of Truth for Rank Titles across Header, Progression Hook, LevelUpModal, Engagement & Ascension (Levels 1..500)
 export const ASCENSION_RANKS: AscensionRankDef[] = [
-  { name: 'Novice',            level:   1, iconKey: 'shield',   color: 'text-gray-400',    bg: 'bg-gray-400/10',    border: 'border-gray-400/20' },
-  { name: 'Apprentice',        level:   5, iconKey: 'star',     color: 'text-sky-400',     bg: 'bg-sky-400/10',     border: 'border-sky-400/20' },
-  { name: 'Specialist',        level:  10, iconKey: 'target',   color: 'text-blue-400',    bg: 'bg-blue-400/10',    border: 'border-blue-400/20' },
-  { name: 'Analyst',           level:  20, iconKey: 'trending', color: 'text-violet-400',  bg: 'bg-violet-400/10',  border: 'border-violet-400/20' },
-  { name: 'Commander',         level:  30, iconKey: 'trophy',   color: 'text-purple-400',  bg: 'bg-purple-400/10',  border: 'border-purple-400/20' },
-  { name: 'Elite Vanguard',    level:  45, iconKey: 'zap',      color: 'text-emerald-400', bg: 'bg-emerald-400/10', border: 'border-emerald-400/20' },
-  { name: 'Grandmaster',       level:  60, iconKey: 'crown',    color: 'text-amber-400',   bg: 'bg-amber-400/10',   border: 'border-amber-400/20' },
-  { name: 'Legend',            level:  80, iconKey: 'sparkles', color: 'text-orange-400',  bg: 'bg-orange-400/10',  border: 'border-orange-400/20' },
-  { name: 'Mythic',            level: 100, iconKey: 'star',     color: 'text-pink-400',    bg: 'bg-pink-400/10',    border: 'border-pink-400/20' },
-  { name: 'Ascendant',         level: 150, iconKey: 'crown',    color: 'text-cyan-400',    bg: 'bg-cyan-400/10',    border: 'border-cyan-400/20' },
-  { name: 'Quantum Sovereign', level: 500, iconKey: 'crown',    color: 'text-primary',     bg: 'bg-primary/10',     border: 'border-primary/30' },
+  { name: 'Novice',            level:   1, iconKey: 'shield',   color: 'text-gray-400',    bg: 'bg-gray-400/10',    border: 'border-gray-400/20',   hunterGrade: 'E', hunterTitle: 'E-Rank Unawakened' },
+  { name: 'Apprentice',        level:   5, iconKey: 'star',     color: 'text-sky-400',     bg: 'bg-sky-400/10',     border: 'border-sky-400/20',    hunterGrade: 'E', hunterTitle: 'E-Rank Initiate' },
+  { name: 'Specialist',        level:  10, iconKey: 'target',   color: 'text-blue-400',    bg: 'bg-blue-400/10',    border: 'border-blue-400/20',   hunterGrade: 'D', hunterTitle: 'D-Rank Awakened' },
+  { name: 'Analyst',           level:  20, iconKey: 'trending', color: 'text-violet-400',  bg: 'bg-violet-400/10',  border: 'border-violet-400/20', hunterGrade: 'C', hunterTitle: 'C-Rank Striker' },
+  { name: 'Commander',         level:  30, iconKey: 'trophy',   color: 'text-purple-400',  bg: 'bg-purple-400/10',  border: 'border-purple-400/20', hunterGrade: 'B', hunterTitle: 'B-Rank Vanguard' },
+  { name: 'Elite Vanguard',    level:  45, iconKey: 'zap',      color: 'text-emerald-400', bg: 'bg-emerald-400/10', border: 'border-emerald-400/20',hunterGrade: 'B', hunterTitle: 'B-Rank Gate Breaker' },
+  { name: 'Grandmaster',       level:  60, iconKey: 'crown',    color: 'text-amber-400',   bg: 'bg-amber-400/10',   border: 'border-amber-400/20',  hunterGrade: 'A', hunterTitle: 'A-Rank High Hunter' },
+  { name: 'Legend',            level:  80, iconKey: 'sparkles', color: 'text-orange-400',  bg: 'bg-orange-400/10',  border: 'border-orange-400/20', hunterGrade: 'A', hunterTitle: 'A-Rank Guild Master' },
+  { name: 'Mythic',            level: 100, iconKey: 'star',     color: 'text-pink-400',    bg: 'bg-pink-400/10',    border: 'border-pink-400/20',   hunterGrade: 'S', hunterTitle: 'S-Rank Awakened' },
+  { name: 'Ascendant',         level: 150, iconKey: 'crown',    color: 'text-cyan-400',    bg: 'bg-cyan-400/10',    border: 'border-cyan-400/20',   hunterGrade: 'S', hunterTitle: 'S-Rank National Authority' },
+  { name: 'Quantum Sovereign', level: 500, iconKey: 'crown',    color: 'text-primary',     bg: 'bg-primary/10',     border: 'border-primary/30',    hunterGrade: 'S', hunterTitle: 'S-Rank Shadow Monarch' },
 ];
+
+export function getHunterRankInfo(level: number): AscensionRankDef {
+  const safeLvl = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, Math.floor(Number(level) || MIN_LEVEL)));
+  let result = ASCENSION_RANKS[0];
+  for (const r of ASCENSION_RANKS) {
+    if (safeLvl >= r.level) result = r;
+  }
+  return result;
+}
 
 export function xpForLevel(lvl: number): number {
   if (lvl <= 1) return 0;
@@ -117,7 +130,7 @@ export interface Badge {
   name: string;
   desc: string;
   icon: string;
-  category?: 'xp' | 'level' | 'streak' | 'protocol' | 'action';
+  category?: 'xp' | 'level' | 'streak' | 'protocol' | 'action' | 'arise' | 'comms';
   requiredLevel?: number;
   requiredXp?: number;
   requiredStreak?: number;
@@ -196,6 +209,18 @@ export const BADGES: Badge[] = [
   { id: 'practice_10',    name: 'Study Dedicated',         desc: 'Solve problems while exceeding 500 total XP',        icon: '📚', category: 'action' },
   { id: 'early_bird',     name: 'Morning Starter',         desc: 'Complete an early session between 4 AM and 6 AM',    icon: '🌅', category: 'action' },
   { id: 'night_owl',      name: 'Late Night Focus',        desc: 'Complete focused work between 10 PM and 4 AM',       icon: '🌙', category: 'action' },
+
+  // ── Arise Hunter Body & Diet Achievements
+  { id: 'the_awakening',       name: 'The Awakening',       desc: 'Complete your first Arise Daily Body Quest',              icon: '⚡', category: 'arise' },
+  { id: 'arise_total_workout', name: 'Iron Vessel',         desc: 'Finish a full multi-exercise Arise training session',     icon: '🛡️', category: 'arise' },
+  { id: 'arise_double_dungeon',name: 'Double Dungeon Cleared', desc: 'Maintain a 7-day qualified streak alongside Body Quest', icon: '⚔️', category: 'arise' },
+  { id: 'arise_total_volume',  name: 'Volume Monarch',      desc: 'Reach Level 15+ while logging Arise physical training',   icon: '🔱', category: 'arise' },
+  { id: 'arise_nutrition_sync',name: 'Macro Discipline',    desc: 'Log meal plan or protein target adherence in Body Lab',   icon: '🥩', category: 'arise' },
+
+  // ── Communication & Presentation Achievements
+  { id: 'comms_daily_voice',   name: 'Clear Voice',         desc: 'Complete your first guided speaking drill in Comms Dojo', icon: '🎙️', category: 'comms' },
+  { id: 'comms_silver_tongue', name: 'Silver Tongue',       desc: 'Practice PREP or STAR speaking frameworks cleanly',       icon: '🗣️', category: 'comms' },
+  { id: 'comms_keynote',       name: 'Keynote Sovereign',   desc: 'Rehearse a structured multi-point Presentation Outline',  icon: '🎯', category: 'comms' },
 ];
 
 export function checkBadgeTriggers(
@@ -274,6 +299,15 @@ export function checkBadgeTriggers(
     case 'practice_10':    return newTotalXp >= 500 && (actionType.includes('Practice') || actionType.includes('Solved') || actionType.startsWith('Logic:'));
     case 'night_owl':      return (hour >= 22 || hour < 4) && newTotalXp > 0 && actionType !== 'reconcile_load' && actionType !== 'reconcile_audit';
     case 'early_bird':     return hour < 6 && hour >= 4 && newTotalXp > 0 && actionType !== 'reconcile_load' && actionType !== 'reconcile_audit';
+    // Arise Body & Comms
+    case 'the_awakening':        return actLower.includes('arise quest') || actLower.includes('arise workout') || actLower.includes('conditioning:');
+    case 'arise_total_workout':  return actLower.includes('arise quest') || actLower.includes('arise session');
+    case 'arise_double_dungeon': return streak >= 7 && (actLower.includes('arise') || actLower.includes('workout'));
+    case 'arise_total_volume':   return newLevel >= 15 && (actLower.includes('arise') || actLower.includes('workout'));
+    case 'arise_nutrition_sync': return actLower.includes('nutrition') || actLower.includes('meal plan') || actLower.includes('protein target');
+    case 'comms_daily_voice':    return actLower.includes('comms') || actLower.includes('speaking drill') || actLower.includes('pitch');
+    case 'comms_silver_tongue':  return actLower.includes('prep') || actLower.includes('star') || actLower.includes('speaking drill');
+    case 'comms_keynote':        return actLower.includes('presentation outline') || actLower.includes('keynote');
     default: return false;
   }
 }
