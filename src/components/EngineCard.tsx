@@ -19,6 +19,7 @@ import {
 } from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
 import { getTrackConfig } from '../lib/trackConfig';
+import { isWorkoutTimeBlock } from './AriseQuestPopup';
 import toast from 'react-hot-toast';
 
 const inFlightSessionCompletions = new Set<string>();
@@ -2054,6 +2055,24 @@ export function EngineCard() {
             </div>
 
             <div className="flex items-center space-x-2">
+              {(isWorkoutTimeBlock(displayActiveTask?.title, (displayActiveTask as any)?.pillar) ||
+                isWorkoutTimeBlock(nextUncompletedTask?.title, (nextUncompletedTask as any)?.pillar)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    audio.playClick();
+                    window.dispatchEvent(
+                      new CustomEvent('quantum_open_arise_popup', {
+                        detail: { triggerLabel: displayActiveTask?.title || nextUncompletedTask?.title || 'Workout Plan' },
+                      })
+                    );
+                  }}
+                  className="py-2 px-3 rounded-xl font-black uppercase text-[10px] tracking-wider bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/40 transition-all shrink-0"
+                  title="Open Today's Arise 2.0 Exercise Plan"
+                >
+                  🏋️ Exercises
+                </button>
+              )}
               {isSessionActive ? (
                 <button
                   onClick={() => {

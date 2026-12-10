@@ -476,8 +476,18 @@ export function TheLab() {
 
   useEffect(() => {
     const syncRelax = () => setIsRelaxMode(localStorage.getItem(`quantum_pulse_energy_${uid}`) === 'survival');
+    const handleSubTab = (e: any) => {
+      const tab = e?.detail;
+      if (tab === 'quest' || tab === 'nutrition' || tab === 'library' || tab === 'telemetry') {
+        setLabTab(tab);
+      }
+    };
     window.addEventListener('quantum_energy_mode_changed', syncRelax);
-    return () => window.removeEventListener('quantum_energy_mode_changed', syncRelax);
+    window.addEventListener('quantum_lab_subtab', handleSubTab);
+    return () => {
+      window.removeEventListener('quantum_energy_mode_changed', syncRelax);
+      window.removeEventListener('quantum_lab_subtab', handleSubTab);
+    };
   }, [uid]);
 
   const handleSaveAriseProfile = async (

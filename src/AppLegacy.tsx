@@ -384,7 +384,16 @@ function AppContainer() {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '');
       const validViews = ['dashboard', 'practice', 'control_room', 'analytics', 'engagement', 'vault', 'lab', 'strategic_control', 'ai_counsel', 'rank', 'thoughts', 'videos', 'reels', 'targets'];
-      if (hash && (validViews.includes(hash) || hash === 'logic' || hash === 'dojo' || hash === 'goals')) {
+      if (hash === 'arise' || hash === 'workout' || hash === 'exercise' || hash === 'body') {
+        setCurrentView('lab');
+        setTimeout(() => window.dispatchEvent(new CustomEvent('quantum_lab_subtab', { detail: 'quest' })), 80);
+      } else if (hash === 'nutrition' || hash === 'diet') {
+        setCurrentView('lab');
+        setTimeout(() => window.dispatchEvent(new CustomEvent('quantum_lab_subtab', { detail: 'nutrition' })), 80);
+      } else if (hash === 'library' || hash === 'exercises') {
+        setCurrentView('lab');
+        setTimeout(() => window.dispatchEvent(new CustomEvent('quantum_lab_subtab', { detail: 'library' })), 80);
+      } else if (hash && (validViews.includes(hash) || hash === 'logic' || hash === 'dojo' || hash === 'goals')) {
         setCurrentView(hash === 'logic' || hash === 'dojo' ? 'practice' : hash === 'reels' ? 'videos' : hash === 'goals' ? 'targets' : hash);
       }
     };
@@ -392,6 +401,12 @@ function AppContainer() {
     const handleAiNav = (e: any) => {
       const view = e.detail;
       if (view) {
+        const lower = String(view).toLowerCase();
+        if (lower === 'arise' || lower === 'workout' || lower === 'exercise' || lower === 'body') {
+          setCurrentView('lab');
+          window.dispatchEvent(new CustomEvent('quantum_lab_subtab', { detail: 'quest' }));
+          return;
+        }
         const viewMap: Record<string, string> = {
           'settings': 'strategic_control',
           'control_room': 'strategic_control',
@@ -420,7 +435,7 @@ function AppContainer() {
           'goals': 'targets',
           'vision': 'targets'
         };
-        const target = viewMap[view.toLowerCase()] || view;
+        const target = viewMap[lower] || view;
         setCurrentView(target);
       }
     };

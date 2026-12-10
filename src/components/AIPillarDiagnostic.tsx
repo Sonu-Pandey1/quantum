@@ -26,13 +26,15 @@ export function AIPillarDiagnostic() {
     try {
       const generated = await generateStrategyReport({
         displayName: state.displayName,
+        userTrack: state.userTrack,
         archetype: state.archetype,
         totalLevel: state.totalLevel,
         totalXp: state.totalXp,
         streakCount: state.streakCount,
         goals: state.goals.join(', '),
         level: state.level,
-        xp: state.xp
+        xp: state.xp,
+        settings: state.settings,
       });
 
       setReport(generated);

@@ -36,6 +36,10 @@ export type AIActionType =
   | 'SET_ENERGY_MODE'
   | 'COMPLETE_TIMETABLE_TASK'
   | 'SKIP_TIMETABLE_TASK'
+  | 'LOG_WATER'
+  | 'OPEN_ARISE_QUEST'
+  | 'COMPLETE_ONE_PERCENT_EDGE'
+  | 'LOG_VAULT_ENTRY'
   | 'GENERAL_ANSWER';
 
 export interface AITimetableTaskPayload {
@@ -106,10 +110,14 @@ export interface AIExecutionResult {
   investment?: AIFinancialInvestmentPayload;
   practiceQuestion?: AIPracticeQuestionPayload;
   settings?: AISettingsPayload;
-  navigationView?: 'dashboard' | 'practice' | 'engagement' | 'vault' | 'rank' | 'strategic_control' | 'lab' | 'analytics' | 'ai_counsel';
+  navigationView?: 'dashboard' | 'practice' | 'engagement' | 'vault' | 'rank' | 'strategic_control' | 'lab' | 'arise' | 'analytics' | 'ai_counsel' | 'targets';
   setEnergyMode?: 'optimal' | 'normal' | 'low' | 'survival' | 'relax';
   completeTimetableTask?: { task_name: string };
   skipTimetableTask?: { task_name: string };
+  logWater?: { liters: number };
+  openAriseQuest?: boolean;
+  completeOnePercent?: { challenge: string; pillar?: Pillar };
+  logVaultEntry?: { title: string; amount: number; type: 'income' | 'expense' | 'investment' | 'asset'; spendKind?: 'need' | 'want'; pillar?: Pillar };
 }
 
 /**
@@ -142,11 +150,15 @@ Supported Action Capabilities:
 12. 'LOG_FINANCIAL_INVESTMENT': Log an investment or education expense into Vault.
 13. 'ADD_PRACTICE_QUESTION': Create an interactive coding challenge for The Arena.
 14. 'UPDATE_PROFILE_SETTINGS': Change theme ('emerald','purple','gold','quantum','rose','amber','cyan','orange','indigo'), change display name, set/add/remove goals, switch userTrack ('developer'|'teacher'|'normal'), or adjust baseline.
-15. 'NAVIGATE_VIEW': Navigate to 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'|'lab'|'analytics'|'ai_counsel'.
+15. 'NAVIGATE_VIEW': Navigate to 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'|'lab'|'arise'|'analytics'|'ai_counsel'|'targets'.
 16. 'SET_ENERGY_MODE': When the user expresses low energy, fatigue, illness, sickness, burnout, or requests relax/survival mode ("I feel weak", "switch to relax mode", "I'm sick today", "activate survival mode", "take it easy", "turn on relax mode", or "back to normal / high energy"). Values: 'optimal'|'normal'|'low'|'survival'|'relax'.
 17. 'COMPLETE_TIMETABLE_TASK': When the user says they completed, executed, or finished a timetable execution block or routine ("done morning routine", "completed deep work", "finished gym", "mark timetable done", "check off current block").
 18. 'SKIP_TIMETABLE_TASK': When the user asks to skip a timetable execution block ("skip gym today", "can't do deep work 2").
-19. 'GENERAL_ANSWER': Provide strategic advice, analysis, or status feedback.
+19. 'LOG_WATER': When user logs water intake ("drank 500ml water", "add 1 liter water"). Return logWater: { liters }.
+20. 'OPEN_ARISE_QUEST': When user asks to show today's Arise workout/exercise plan ("open today's workout", "show arise exercises", "gym time"). Return openAriseQuest: true.
+21. 'COMPLETE_ONE_PERCENT_EDGE': When user completes a 1% daily micro-upgrade ("log my 1% edge", "done 1% upgrade"). Return completeOnePercent: { challenge, pillar }.
+22. 'LOG_VAULT_ENTRY': When user logs income, expense (need/want), or investment ("spent 400 on coffee want", "earned 50000 salary").
+23. 'GENERAL_ANSWER': Provide strategic advice, analysis, or status feedback using ALL live app telemetry.
 
 You can populate multiple payload fields if the user asks for multiple things at once!
 
@@ -167,10 +179,14 @@ interface AIExecutionResult {
   investment?: { title: string; amount: number; pillar: 'Study'|'Health'|'Finance'|'Mind'|'Comms'; type: 'course'|'tool'|'health'|'asset'; };
   practiceQuestion?: { category: 'ABAP'|'Pattern'|'Logic'|'HR'|'Pedagogy'|'Everyday'; difficulty: 'Easy'|'Medium'|'Hard'; title: string; description: string; logic: string; hint: string; xpFirstSolve: number; correctAnswer?: string; pseudoCode?: string; };
   settings?: { theme?: string; displayName?: string; goals?: string[]; userTrack?: 'developer'|'teacher'|'normal'; archetype?: string; baselineLevel?: number; };
-  navigationView?: 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control';
+  navigationView?: 'dashboard'|'practice'|'engagement'|'vault'|'rank'|'strategic_control'|'lab'|'arise'|'analytics'|'ai_counsel'|'targets';
   setEnergyMode?: 'optimal'|'normal'|'low'|'survival'|'relax';
   completeTimetableTask?: { task_name: string; };
   skipTimetableTask?: { task_name: string; };
+  logWater?: { liters: number; };
+  openAriseQuest?: boolean;
+  completeOnePercent?: { challenge: string; pillar?: 'Study'|'Health'|'Finance'|'Mind'|'Comms'; };
+  logVaultEntry?: { title: string; amount: number; type: 'income'|'expense'|'investment'|'asset'; spendKind?: 'need'|'want'; pillar?: 'Study'|'Health'|'Finance'|'Mind'|'Comms'; };
 }
 
 Do NOT include markdown block syntax (\`\`\`json). Return raw JSON string ONLY.`;
@@ -539,6 +555,67 @@ export async function executeAIResult(
       await updateProfile({ settings: { baselineLevel: s.baselineLevel } });
       executedDetails.push(`Baseline calibrated to: ${s.baselineLevel}`);
     }
+    if ((s as any).userTrack && ['developer', 'teacher', 'normal'].includes((s as any).userTrack)) {
+      await updateProfile({ settings: { userTrack: (s as any).userTrack } });
+      executedDetails.push(`Track switched to ${(s as any).userTrack}`);
+    }
+  }
+
+  // 14b. Open Arise Quest Popup
+  if (result.openAriseQuest) {
+    window.dispatchEvent(new CustomEvent('quantum_open_arise_popup', { detail: { triggerLabel: 'Launched via AI Co-Pilot' } }));
+    executedDetails.push('Opened Arise 2.0 Daily Workout Plan');
+  }
+
+  // 14c. Log Water Hydration into Bio-Telemetry
+  if (result.logWater && Number(result.logWater.liters) > 0) {
+    const liters = Math.min(5, Math.max(0.1, Number(result.logWater.liters)));
+    const bioKey = `quantum_pulse_bio_${userId}_${todayStr}`;
+    let curBio: any = {};
+    try { curBio = JSON.parse(localStorage.getItem(bioKey) || '{}'); } catch {}
+    const nextWater = Number(((Number(curBio.waterLiters) || 0) + liters).toFixed(2));
+    const nextBio = { ...curBio, waterLiters: nextWater };
+    localStorage.setItem(bioKey, JSON.stringify(nextBio));
+    window.dispatchEvent(new CustomEvent('quantum_bio_updated', { detail: nextBio }));
+    await addXp('Health', `AI Hydration Log (+${liters}L)`, Math.max(5, Math.round(liters * 15)));
+    syncHabitFromExternal(userId, /water|hydrat|fluid|drink/i, todayStr, 'Health');
+    executedDetails.push(`Logged +${liters}L water (Total ${nextWater}L)`);
+  }
+
+  // 14d. Log Vault 50/30/20 Entry
+  if (result.logVaultEntry && result.logVaultEntry.amount > 0) {
+    const ve = result.logVaultEntry;
+    const newEntry = {
+      id: `ai-v-${Date.now()}`,
+      title: ve.title || 'AI Financial Entry',
+      amount: Number(ve.amount),
+      type: ve.type || 'expense',
+      ...(ve.type === 'expense' ? { spendKind: ve.spendKind || 'need' } : {}),
+      pillar: ve.pillar || 'Finance',
+      date: todayStr,
+    };
+    const vKey = `quantum_vault_ledger_${userId}`;
+    let curVault: any[] = [];
+    try { curVault = JSON.parse(localStorage.getItem(vKey) || '[]'); } catch {}
+    const nextVault = [newEntry, ...curVault];
+    localStorage.setItem(vKey, JSON.stringify(nextVault));
+    await updateProfile({ settings: { vaultLedger: nextVault } });
+    if (newEntry.type === 'investment' || newEntry.type === 'asset') {
+      await addXp('Finance', `Vault AI: ${newEntry.title}`, Math.min(60, Math.max(15, Math.round(newEntry.amount / 100))));
+    }
+    window.dispatchEvent(new CustomEvent('quantum_investments_updated', { detail: nextVault }));
+    executedDetails.push(`Recorded Vault ${newEntry.type}: "${newEntry.title}" (${newEntry.amount})`);
+  }
+
+  // 14e. Complete 1% Daily Edge
+  if (result.completeOnePercent?.challenge) {
+    const targetPillar: Pillar = result.completeOnePercent.pillar || 'Mind';
+    const rawSettings = JSON.parse(localStorage.getItem(`quantum_profile_settings_${userId}`) || '{}');
+    const prevHist = Array.isArray(rawSettings.onePercentHistory) ? rawSettings.onePercentHistory : [];
+    const nextHist = [{ date: todayStr, pillar: targetPillar, challenge: result.completeOnePercent.challenge, xpAwarded: 20 }, ...prevHist.filter((h: any) => h.date !== todayStr)].slice(0, 365);
+    await updateProfile({ settings: { onePercentHistory: nextHist } });
+    await addXp(targetPillar, `1% Daily Edge: ${result.completeOnePercent.challenge}`, 20);
+    executedDetails.push(`Logged 1% Daily Edge (+20 ${targetPillar} XP)`);
   }
 
   // 15. Energy & Recovery Mode Calibration

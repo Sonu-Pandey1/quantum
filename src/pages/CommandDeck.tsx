@@ -12,8 +12,9 @@ import { useEngagement } from '../hooks/useEngagement';
 import { supabase } from '../lib/supabaseClient';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
-import { EngineCard } from '../components/EngineCard';
+import { EngineCard, isTimeInRange } from '../components/EngineCard';
 import { AIMentorWidget } from '../components/AIMentorWidget';
+import { AriseQuestPopup, isWorkoutTimeBlock } from '../components/AriseQuestPopup';
 import { type BioMission } from '../lib/bioProtocols';
 import { getTrackConfig } from '../lib/trackConfig';
 import { loadSavedThoughts, getTodayThought, DEFAULT_DAILY_THOUGHTS } from '../lib/dailyThoughts';
@@ -603,6 +604,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [shieldModalOpen, setShieldModalOpen] = useState(false);
   const [targetsModalOpen, setTargetsModalOpen] = useState(false);
   const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
+  const [arisePopupOpen, setArisePopupOpen] = useState(false);
+  const [arisePopupTriggerLabel, setArisePopupTriggerLabel] = useState<string>('Daily Arise 2.0 Workout Plan');
 
   // ─── BIO-OPTIMIZATION PROTOCOLS (HEALTH TASKS) ─────────────────────────
   const bioMissionsKey = `quantum_bio_missions_${uid}`;
@@ -1745,6 +1748,40 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [timeline, setTimeline] = useState<TimetableBlock[]>(() => {
     return loadTodayTimeline(null, uid, state.settings?.timetable, state.settings?.execution_logs);
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const checkGymWindow = () => {
+      const now = new Date();
+      const activeGymBlock = timeline.find(b =>
+        !b.completedDates.includes(todayStr) &&
+        isWorkoutTimeBlock(b.title, b.pillar) &&
+        isTimeInRange(now, b.start, b.end)
+      );
+      const alreadyClaimedToday = Boolean(
+        state.settings?.ariseDailyState?.date === todayStr && state.settings?.ariseDailyState?.questClaimed
+      );
+      if (activeGymBlock && !alreadyClaimedToday) {
+        const autoPopKey = `quantum_arise_autopop_${uid}_${todayStr}_${activeGymBlock.id}`;
+        if (!sessionStorage.getItem(autoPopKey)) {
+          sessionStorage.setItem(autoPopKey, 'shown');
+          setArisePopupTriggerLabel(`Gym Window: ${activeGymBlock.title} (${activeGymBlock.start}–${activeGymBlock.end})`);
+          setArisePopupOpen(true);
+        }
+      }
+    };
+    checkGymWindow();
+    const gymInterval = window.setInterval(checkGymWindow, 30000);
+    const handleOpenArise = (e: any) => {
+      setArisePopupTriggerLabel(e?.detail?.triggerLabel || 'Today’s Arise 2.0 Exercise Plan');
+      setArisePopupOpen(true);
+    };
+    window.addEventListener('quantum_open_arise_popup', handleOpenArise);
+    return () => {
+      window.clearInterval(gymInterval);
+      window.removeEventListener('quantum_open_arise_popup', handleOpenArise);
+    };
+  }, [timeline, todayStr, uid, state.settings?.ariseDailyState]);
 
   const toggleTimelineBlock = async (block: TimetableBlock) => {
     const done = block.completedDates.includes(todayStr);
@@ -3440,15 +3477,32 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                         </p>
                       </div>
                     </div>
-                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded shrink-0 ${
-                      done
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                        : 'bg-white/5 text-zinc-300'
-                    }`}>
-                      {done
-                        ? (todayExecMatch?.xp_earned ? `✓ +${todayExecMatch.xp_earned} XP` : '✓ Done')
-                        : `+${block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP`}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isWorkoutTimeBlock(block.title, block.pillar) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            audio.playClick();
+                            setArisePopupTriggerLabel(`${block.title} (${block.start}–${block.end})`);
+                            setArisePopupOpen(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-300 text-[10px] font-black uppercase tracking-wider transition-all"
+                          title="Open today's Arise 2.0 Exercise Plan"
+                        >
+                          🏋️ Arise Plan
+                        </button>
+                      )}
+                      <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded shrink-0 ${
+                        done
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-white/5 text-zinc-300'
+                      }`}>
+                        {done
+                          ? (todayExecMatch?.xp_earned ? `✓ +${todayExecMatch.xp_earned} XP` : '✓ Done')
+                          : `+${block.priority === 'High' ? 100 : (block.priority === 'Low' ? 40 : 60)} XP`}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Habit Stacking: Anchored Habits for this block */}
@@ -4869,6 +4923,19 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
           </div>
         </div>
       )}
+
+      <AriseQuestPopup
+        isOpen={arisePopupOpen}
+        triggerLabel={arisePopupTriggerLabel}
+        onClose={() => setArisePopupOpen(false)}
+        onOpenFullArise={() => {
+          setArisePopupOpen(false);
+          if (onNavigate) onNavigate('lab');
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('quantum_lab_subtab', { detail: 'quest' }));
+          }, 80);
+        }}
+      />
     </div>
   );
 }

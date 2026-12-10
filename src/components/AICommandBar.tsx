@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, X, Mic, Send, Command, CheckCircle2, Calendar, CheckSquare, Palette, Compass } from 'lucide-react';
 import { useProgression } from '../hooks/useProgression';
 import { parseAICommand, executeAIResult } from '../lib/aiActionExecutor';
-import { isApiKeyConfigured } from '../lib/aiService';
+import { buildFullAppTelemetrySummary, isApiKeyConfigured } from '../lib/aiService';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 
@@ -51,18 +51,17 @@ export function AICommandBar() {
     try {
       const telemetry = {
         displayName: state.displayName,
+        userTrack: state.userTrack,
         archetype: state.archetype,
         levels: state.level,
         goals: state.goals?.join(', ') || '',
         streak: state.streakCount,
-        theme: state.theme
+        theme: state.theme,
+        fullSummary: buildFullAppTelemetrySummary(state),
       };
 
       const parsedResult = await parseAICommand(textToRun, telemetry);
-
-      // Get current user ID
-      const uidKey = Object.keys(localStorage).find(k => k.startsWith('quantum_buffs_'));
-      const userId = uidKey ? uidKey.replace('quantum_buffs_', '') : 'default';
+      const userId = state.userId || state.displayName || 'default';
 
       const executionMsg = await executeAIResult(parsedResult, {
         userId,
@@ -135,6 +134,9 @@ export function AICommandBar() {
     { cat: 'todos', label: '✅ Add High-Priority Todo', command: 'Add high priority todo: Complete math worksheet at 18:30 (Study pillar)' },
     { cat: 'todos', label: '💧 Add Daily Habit', command: 'Add habit: Drink 3 Liters Water' },
     { cat: 'todos', label: '🎯 Complete Routine', command: 'Check off Morning Routine & Movement' },
+    { cat: 'todos', label: '💧 Log 500ml Water', command: 'Log 0.5 liters of water in Bio-Telemetry' },
+    { cat: 'todos', label: '📈 Log 1% Edge Win', command: 'Complete my 1% daily edge upgrade for weakest pillar' },
+    { cat: 'nav', label: '💪 Open Arise Workout', command: 'Open today Arise 2.0 workout exercise plan' },
     { cat: 'theme', label: '🎨 Cyber Cyan Theme', command: 'Change theme matrix to cyber cyan' },
     { cat: 'theme', label: '☀️ Solar Orange Theme', command: 'Change theme matrix to solar orange' },
     { cat: 'theme', label: '👑 Set Name Neo', command: 'Change my display name to Neo' },

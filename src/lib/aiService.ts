@@ -1,4 +1,6 @@
 import type { Question } from './questions';
+import { computeBudget503020 } from './vaultMath';
+import { buildAriseDailyQuest, DEFAULT_ARISE_PROFILE } from './ariseData';
 
 export interface AIGradeResult {
   isValid: boolean;
@@ -13,14 +15,123 @@ export interface ChatMessage {
 
 export interface UserProgressionState {
   displayName?: string;
+  userTrack?: string;
   archetype?: string;
   level?: Record<string, number>;
   xp?: Record<string, number>;
   totalXp?: number;
   totalLevel?: number;
   streakCount?: number;
-  goals?: string;
+  goals?: string | string[];
   theme?: string;
+  settings?: Record<string, any>;
+}
+
+/**
+ * Compiles live cross-app telemetry (5 pillars, Arise Body, Vault 50/30/20, Comms WPM, 1% Edge, Schedule)
+ * so Gemini can analyze the entire Quantum OS truthfully with zero guesswork.
+ */
+export function buildFullAppTelemetrySummary(state: {
+  displayName?: string;
+  userTrack?: string;
+  archetype?: string;
+  totalLevel?: number;
+  totalXp?: number;
+  streakCount?: number;
+  goals?: string[] | string;
+  level?: Record<string, number>;
+  xp?: Record<string, number>;
+  settings?: Record<string, any>;
+}): string {
+  const s = state.settings || {};
+  const ariseProfile = { ...DEFAULT_ARISE_PROFILE, ...(s.ariseProfile || {}) };
+  const ariseStats = s.ariseStats || { totalAriseWorkouts: 0, totalVolumeKg: 0 };
+  const todaySets = s.ariseDailyState?.setsDone || {};
+  const setsDoneCount = Object.values(todaySets).reduce(
+    (sum: number, arr: any) => sum + (Array.isArray(arr) ? arr.filter(Boolean).length : 0),
+    0
+  );
+  const questPreview = buildAriseDailyQuest(ariseProfile, state.level?.Health || 1, false, new Date().getDate());
+
+  const vaultLedger = Array.isArray(s.vaultLedger) ? s.vaultLedger : [];
+  const budget = computeBudget503020(vaultLedger);
+  const currency = s.currencySymbol || '₹';
+
+  const commsHistory = Array.isArray(s.commsHistory) ? s.commsHistory : [];
+  const lastComms = commsHistory[0];
+
+  const timetable = Array.isArray(s.timetable) ? s.timetable : [];
+  const habits = Array.isArray(s.habits) ? s.habits : [];
+  const onePercentCount = Array.isArray(s.onePercentHistory) ? s.onePercentHistory.length : 0;
+
+  return [
+    `Operator: ${state.displayName || 'Agent'} | Track: ${(state.userTrack || 'developer').toUpperCase()} | Archetype: ${state.archetype || 'None'}`,
+    `Global Progression: Level ${state.totalLevel || 1} (${state.totalXp || 0} XP) | Strict Streak: ${state.streakCount || 0}d | Shields: ${s.streakShields || 0}`,
+    `5 Pillars -> Study Lv.${state.level?.Study || 1} (${state.xp?.Study || 0} XP), Body/Health Lv.${state.level?.Health || 1} (${state.xp?.Health || 0} XP), Finance Lv.${state.level?.Finance || 1} (${state.xp?.Finance || 0} XP), Mind Lv.${state.level?.Mind || 1} (${state.xp?.Mind || 0} XP), Comms Lv.${state.level?.Comms || 1} (${state.xp?.Comms || 0} XP)`,
+    `Goals: ${Array.isArray(state.goals) ? state.goals.join(', ') : (state.goals || 'None set')}`,
+    `Arise 2.0 Body: ${ariseProfile.weightKg}kg -> Target ${ariseProfile.targetWeightKg}kg (${ariseProfile.goal}, ${ariseProfile.dietPreference || 'non-veg'}) | Today Split: ${questPreview.questTitle} (${setsDoneCount} sets done today, ${ariseStats.totalAriseWorkouts || 0} lifetime sessions, ${ariseStats.totalVolumeKg || 0}kg total volume)`,
+    `Vault Finance (${currency}): Income=${currency}${budget.totalIncome}, Needs=${budget.needsPct}% (target 50%), Wants=${budget.wantsPct}% (target 30%), Savings/Assets=${budget.savingsPct}% (${vaultLedger.length} entries)`,
+    `Comms Dojo: ${commsHistory.length} drills logged${lastComms ? ` | Latest: "${lastComms.title}" (${lastComms.wpm} WPM, ${lastComms.fillerCount} fillers)` : ''}`,
+    `1% Daily Compounding: ${onePercentCount} real 1% wins logged (Real Edge Multiplier: ${Math.pow(1.01, onePercentCount).toFixed(2)}x)`,
+    `Active Setup: ${timetable.length} timetable blocks | ${habits.length} tracked habits`,
+  ].join('\n');
+}
+
+/**
+ * Generates an actionable Whole-App AI Briefing (bottleneck pillar, Arise, Vault, Comms & 1% edge)
+ * using Gemini if configured, or deterministic live-metric analysis offline.
+ */
+export async function generateWholeAppBriefing(state: UserProgressionState): Promise<{
+  headline: string;
+  actions: string[];
+  onePercentAction: string;
+  bottleneckPillar: string;
+}> {
+  const levels = state.level || { Study: 1, Health: 1, Finance: 1, Mind: 1, Comms: 1 };
+  const entries = (['Study', 'Health', 'Finance', 'Mind', 'Comms'] as const).map(p => ({ p, lvl: levels[p] || 1 }));
+  entries.sort((a, b) => a.lvl - b.lvl);
+  const lowest = entries[0].p;
+
+  if (isApiKeyConfigured()) {
+    try {
+      const summary = buildFullAppTelemetrySummary(state);
+      const raw = await callGemini(
+        `Analyze this complete Quantum Growth OS user telemetry and output strictly JSON:\n${summary}\n\nReturn:\n{\n  "headline": "1 sharp motivating insight citing real numbers",\n  "actions": ["3 concrete actions today covering timetable, Arise/Body, Vault/Study/Comms"],\n  "onePercentAction": "1 specific 5-minute 1% better upgrade for today targeting their weakest pillar",\n  "bottleneckPillar": "${lowest}"\n}`,
+        'You are the master strategic AI brain of Quantum Growth OS. Be hyper-specific, practical, zero generic fluff.',
+        true
+      );
+      const parsed = JSON.parse(raw.trim());
+      if (parsed?.headline && Array.isArray(parsed?.actions) && parsed?.onePercentAction) {
+        return {
+          headline: String(parsed.headline),
+          actions: parsed.actions.slice(0, 3).map(String),
+          onePercentAction: String(parsed.onePercentAction),
+          bottleneckPillar: String(parsed.bottleneckPillar || lowest),
+        };
+      }
+    } catch (e) {
+      console.warn('[aiService] generateWholeAppBriefing fallback used:', e);
+    }
+  }
+
+  const fallbackMap: Record<string, string> = {
+    Study: 'Solve 1 focused problem or read 10 technical pages for 15 minutes right now.',
+    Health: 'Complete your first 2 Arise sets + drink 500ml water before dinner.',
+    Finance: 'Audit today’s expenses in Vault & tag Needs vs Wants (50/30/20).',
+    Mind: 'Run a 5-minute no-screen breathing reset before your next deep work block.',
+    Comms: 'Deliver one 60-second PREP pitch in Comms Dojo with zero filler words.',
+  };
+
+  return {
+    headline: `Level ${state.totalLevel || 1} (${(state.userTrack || 'developer').toUpperCase()} Track): ${lowest === 'Health' ? 'Body' : lowest} (Lv.${levels[lowest] || 1}) is your highest-leverage bottleneck right now.`,
+    actions: [
+      `Clear your weakest pillar (${lowest === 'Health' ? 'Body' : lowest}) with one 15-minute focus sprint today.`,
+      `Check off your next scheduled Timetable block in The Engine to build momentum toward today’s 50%+ Streak threshold.`,
+      `Log today’s Arise Quest sets, water (+250ml), or 1 Vault cashflow entry so every ring advances.`,
+    ],
+    onePercentAction: fallbackMap[lowest] || fallbackMap.Study,
+    bottleneckPillar: lowest,
+  };
 }
 
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
@@ -231,24 +342,26 @@ export async function queryCounselChat(history: ChatMessage[], nextMessage: stri
 Your primary role is to guide the user to optimize their routines, levels, habits, and career path progression.
 Keep your tone highly professional, encouraging, slightly tech-sci-fi, and extremely punchy. Use short paragraphs, bullet points, and high-impact strategic terms.
 Avoid fluff. Always ground advice in high-yield execution habits.
-Always converse in the context of the four growth pillars: Study (learning/code), Health (movement/fitness), Finance (ledgers/wealth), and Mind (meditation/discipline).`;
+Always converse in the context of all five growth pillars: Study (learning/code/pedagogy), Body/Health (Arise 2.0 training/nutrition/sleep/hydration), Finance (Vault 50/30/20/runway/assets), Mind (focus/discipline/thoughts), and Comms (speaking clarity/WPM/presentations).`;
 
   if (appData) {
+    const summaryText = appData.fullSummary || buildFullAppTelemetrySummary({
+      displayName: appData.displayName,
+      userTrack: appData.userTrack,
+      archetype: appData.archetype,
+      streakCount: appData.streakCount,
+      goals: appData.goals,
+      level: appData.levels,
+      xp: appData.xp,
+      settings: appData.settings,
+    });
     systemInstruction += `\n\n[SYNCED ACTIVE SYSTEM DATA - LIVE TELEMETRY CONTEXT]:
-- Display Name: ${appData.displayName || 'Agent'}
-- Strategic Archetype: ${appData.archetype || 'None'}
-- Streak Count: ${appData.streakCount || 0} consecutive days
-- Set Life Goals: "${appData.goals || 'None scheduled'}"
-- Current Progression Levels & XP:
-  * Study (Code/Learning): Level ${appData.levels?.Study || 1} (XP: ${appData.xp?.Study || 0})
-  * Health (Movement/Fitness): Level ${appData.levels?.Health || 1} (XP: ${appData.xp?.Health || 0})
-  * Finance (Ledgers/Wealth): Level ${appData.levels?.Finance || 1} (XP: ${appData.xp?.Finance || 0})
-  * Mind (Meditation/Discipline): Level ${appData.levels?.Mind || 1} (XP: ${appData.xp?.Mind || 0})
-- Timetable Tasks Scheduled Today: ${appData.timetableTasks && appData.timetableTasks.length > 0 ? appData.timetableTasks.map((t: any) => `"${t.name || t.title}" [${t.pillar || 'General'}] (${t.start_time || 'No start'})`).join(', ') : 'None scheduled'}
-- Skill Investments logged in Ledger: ${appData.investments && appData.investments.length > 0 ? appData.investments.map((i: any) => `"${i.title}" (₹${i.amount})`).join(', ') : 'None logged'}
+${summaryText}
+- Timetable Tasks Scheduled Today: ${appData.timetableTasks && appData.timetableTasks.length > 0 ? appData.timetableTasks.map((t: any) => `"${t.name || t.title}" [${t.pillar || 'General'}] (${t.start_time || t.start || 'No start'})`).join(', ') : 'None scheduled'}
+- Skill Investments logged in Ledger: ${appData.investments && appData.investments.length > 0 ? appData.investments.map((i: any) => `"${i.title}" (${i.amount})`).join(', ') : 'None logged'}
 - Completed Habits/Ready Score: ${appData.completedHabitsCount || 0}/${appData.totalHabitsCount || 0} habits completed. Bio-sync readiness score is ${appData.readinessScore || 100}/100.
 
-Analyze this active telemetry data. When the user asks questions or requests assistance, identify potential bottlenecks (e.g. lagging pillars, empty schedules, low readiness score) and construct direct, actionable real-world suggestions, habits, or schedule adjustments to help them balance their active progression matrix.`;
+Analyze this full cross-app telemetry data. Identify real bottlenecks (lagging pillar among Study/Body/Finance/Mind/Comms, missed Arise sets, 50/30/20 overspend, filler words in Comms, or empty schedules) and propose crisp, executable steps.`;
   }
 
   // Format history for API consumption
@@ -301,24 +414,14 @@ export async function generateStrategyReport(state: UserProgressionState): Promi
   const systemInstruction = `You are the Neural Counsel Strategy Architect. You analyze a user's strategic life data and compile a premium, futuristic "Quantum Growth Strategy Report" in Markdown format.
 Focus on actionable items, analytical projections, and growth advice tailored to their specific levels.`;
 
-  const prompt = `Construct a highly-tailored Strategy Growth Report for a user with the following profile:
-- Display Name: ${state.displayName || 'Agent'}
-- Strategic Archetype: ${state.archetype || 'None selected'}
-- Global Progression Level: Level ${state.totalLevel || 1} (Total XP: ${state.totalXp || 0})
-- Streaks: ${state.streakCount || 0} active days
-- User Specified Goals: "${state.goals || 'None specified'}"
-
-Current Pillar Levels & XP:
-- 📚 Study: Level ${state.level?.Study || 1} (XP: ${state.xp?.Study || 0})
-- 💪 Health: Level ${state.level?.Health || 1} (XP: ${state.xp?.Health || 0})
-- 💼 Finance: Level ${state.level?.Finance || 1} (XP: ${state.xp?.Finance || 0})
-- 🧘 Mind: Level ${state.level?.Mind || 1} (XP: ${state.xp?.Mind || 0})
+  const fullContext = buildFullAppTelemetrySummary(state);
+  const prompt = `Construct a highly-tailored Strategy Growth Report for this user using ALL live telemetry below:
+${fullContext}
 
 The strategy report MUST include:
-1. **🧬 Executive Neural Analysis**: Analyze their selected Archetype and Goals in relation to their current levels.
-2. **📈 Pillar-by-Pillar Protocol**: Give 2 concrete, high-yield action items for each of the four pillars (Study, Health, Finance, Mind) to accelerate growth.
-3. **⚠️ Bottleneck Detection**: Identify their lowest pillar level and provide a diagnostic action plan to balance the system.
-Use professional, cybernetic, and highly encouraging strategist vocabulary. Format with bold headers and bullet lists.`;
+1. **🧬 Executive 360° Neural Analysis**: Analyze their Track, Arise Body metrics, Vault 50/30/20 finances, Comms readiness, and 5-pillar balance.
+2. **📈 5-Pillar Protocol (Study · Body · Finance · Mind · Comms)**: Give 1-2 ultra-concrete daily actions tailored to each pillar using their actual numbers.
+3. **⚠️ Bottleneck & 1% Compounding Action**: Identify their weakest pillar and specify an immediate 5-minute 1% daily edge action.`;
 
   return callGemini(prompt, systemInstruction, false);
 }
@@ -327,7 +430,7 @@ export interface AIOptimizedTask {
   name: string;
   start_time: string; // "HH:MM" format
   duration_minutes: number;
-  pillar: 'Study' | 'Health' | 'Finance' | 'Mind';
+  pillar: 'Study' | 'Health' | 'Finance' | 'Mind' | 'Comms';
   priority: 'Low' | 'Medium' | 'High';
 }
 
@@ -340,13 +443,13 @@ export interface AIOptimizedScheduleResponse {
  * Analyzes and optimizes a user's daily timetable slots, returning a structured diagnostic and executable task list.
  */
 export async function optimizeSchedule(tasks: any[]): Promise<AIOptimizedScheduleResponse> {
-  const systemInstruction = `You are the Neural Schedule Optimizer. You evaluate a user's active routine blocks, diagnose pacing/stamina issues, and output an optimized timetable layout.
+  const systemInstruction = `You are the Neural Schedule Optimizer. You evaluate a user's active routine blocks, diagnose pacing/stamina issues, and output an optimized timetable layout across Study, Health (Body), Finance, Mind, and Comms.
 You must return ONLY a valid JSON object matching the following TypeScript interface:
 interface AIOptimizedTask {
   name: string;
   start_time: string; // "HH:MM" format
   duration_minutes: number;
-  pillar: 'Study' | 'Health' | 'Finance' | 'Mind';
+  pillar: 'Study' | 'Health' | 'Finance' | 'Mind' | 'Comms';
   priority: 'Low' | 'Medium' | 'High';
 }
 interface AIOptimizedScheduleResponse {

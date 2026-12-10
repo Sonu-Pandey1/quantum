@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { useTimetable } from '../hooks/useTimetable';
-import { isAuthenticatedUid } from '../lib/utils';
+import { isAuthenticatedUid, getLocalDateString } from '../lib/utils';
 import { getTrackConfig } from '../lib/trackConfig';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
@@ -31,8 +31,16 @@ export interface PillarMilestone {
 }
 
 export function TargetsHub({ onBack }: { onBack?: () => void }) {
-  const { state, updateProfile } = useProgression();
+  const { state, updateProfile, addXp } = useProgression();
   const userId = state.userId || state.displayName || 'default';
+  const todayStr = getLocalDateString();
+  const [quickEdgeText, setQuickEdgeText] = useState('');
+  const onePercentHistory: Array<{ date: string; pillar: Pillar; challenge: string; xpAwarded: number }> = useMemo(
+    () => (Array.isArray(state.settings?.onePercentHistory) ? state.settings.onePercentHistory : []),
+    [state.settings?.onePercentHistory]
+  );
+  const todayEdgeDone = onePercentHistory.some(h => h?.date === todayStr);
+  const actualMultiplier = useMemo(() => Math.pow(1.01, onePercentHistory.length).toFixed(2), [onePercentHistory.length]);
   const { tasks } = useTimetable(userId, state.settings?.timetable);
   const trackConfig = getTrackConfig(state.userTrack);
 
@@ -346,8 +354,54 @@ export function TargetsHub({ onBack }: { onBack?: () => void }) {
         )}
       </div>
 
-      {/* Section 2: Compounding Math Simulator */}
-      <div className="glass-panel rounded-3xl p-6 md:p-8 border border-white/10 shadow-xl space-y-4">
+      {/* Section 2: Real-Life Compounding Score & Trajectory Simulator */}
+      <div className="glass-panel rounded-3xl p-6 md:p-8 border border-white/10 shadow-xl space-y-5">
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-primary/15 via-emerald-500/10 to-transparent border border-primary/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <span className="text-[10px] font-black uppercase tracking-widest text-primary block">
+              Your Live Compounding Trajectory ({onePercentHistory.length} Verified Days)
+            </span>
+            <p className="text-sm font-bold text-textMain mt-0.5">
+              Real Multiplier: <span className="text-emerald-400 font-mono text-lg">{actualMultiplier}x</span> · {onePercentHistory.length} real 1% upgrades logged
+            </p>
+            {onePercentHistory.length > 0 && (
+              <p className="text-[11px] text-textMuted mt-0.5">
+                Latest: "{onePercentHistory[0].challenge}" ({onePercentHistory[0].date})
+              </p>
+            )}
+          </div>
+          {!todayEdgeDone ? (
+            <div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto">
+              <input
+                type="text"
+                value={quickEdgeText}
+                onChange={e => setQuickEdgeText(e.target.value)}
+                placeholder="Today's 1% upgrade (e.g. +2kg bench / 15m study)..."
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-textMain outline-none focus:border-primary min-w-[230px]"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = quickEdgeText.trim() || 'Completed today’s 1% incremental habit improvement';
+                  const next = [{ date: todayStr, pillar: 'Mind' as Pillar, challenge: text, xpAwarded: 20 }, ...onePercentHistory.filter(h => h?.date !== todayStr)].slice(0, 365);
+                  await updateProfile({ settings: { onePercentHistory: next } });
+                  await addXp('Mind', `1% Daily Edge: ${text.slice(0, 50)}`, 20);
+                  setQuickEdgeText('');
+                  audio.playSuccess();
+                  toast.success(`1% Upgrade Logged! Real multiplier now ${Math.pow(1.01, next.length).toFixed(2)}x (+20 XP)`);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black uppercase shrink-0"
+              >
+                Log Today's 1% (+20 XP)
+              </button>
+            </div>
+          ) : (
+            <span className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-black uppercase self-start">
+              ✓ Today’s 1% Upgrade Complete
+            </span>
+          )}
+        </div>
+
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
           <div>
             <span className="text-[10px] font-black uppercase tracking-widest text-primary flex items-center gap-1.5">

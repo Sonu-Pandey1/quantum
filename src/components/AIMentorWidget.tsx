@@ -14,6 +14,7 @@ import {
   type MentorStateTelemetry 
 } from '../lib/mentorEngine';
 import { getLocalDateString, isAuthenticatedUid } from '../lib/utils';
+import { generateWholeAppBriefing } from '../lib/aiService';
 import { audio } from '../lib/audio';
 import toast from 'react-hot-toast';
 
@@ -28,8 +29,26 @@ export function AIMentorWidget({
   onNavigateToVideos,
   onNavigateToTargets
 }: AIMentorWidgetProps) {
-  const { state, addXp, refuelStreakShield } = useProgression();
+  const { state, addXp, updateProfile, refuelStreakShield } = useProgression();
   const userId = state.userId || state.displayName || 'default';
+  const todayStr = getLocalDateString();
+  const [aiTailoredEdge, setAiTailoredEdge] = useState<string>('');
+  const [customEdgeInput, setCustomEdgeInput] = useState<string>('');
+  const [tailoringEdge, setTailoringEdge] = useState<boolean>(false);
+  const [claimingEdge, setClaimingEdge] = useState<boolean>(false);
+
+  const onePercentHistory: Array<{ date: string; pillar: Pillar; challenge: string; xpAwarded: number }> = useMemo(
+    () => (Array.isArray(state.settings?.onePercentHistory) ? state.settings.onePercentHistory : []),
+    [state.settings?.onePercentHistory]
+  );
+  const todayEdgeDone = useMemo(
+    () => onePercentHistory.some(h => h?.date === todayStr),
+    [onePercentHistory, todayStr]
+  );
+  const realEdgeMultiplier = useMemo(
+    () => Math.pow(1.01, onePercentHistory.length).toFixed(2),
+    [onePercentHistory.length]
+  );
   
   const { tasks, completions } = useTimetable(userId, state.settings?.timetable);
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
@@ -321,19 +340,85 @@ export function AIMentorWidget({
             </p>
           </div>
 
-          {/* 1% Progressive Overload Target Banner */}
-          <div className="p-3.5 rounded-xl bg-gradient-to-r from-primary/10 via-purple-500/10 to-transparent border border-primary/20 flex items-start gap-3">
-            <div className="p-1.5 rounded-lg bg-primary/20 text-primary shrink-0 mt-0.5">
-              <Flame size={15} />
+          {/* 1% Real-World Progressive Edge Banner (Actionable & Cloud Synced) */}
+          <div className="p-4 rounded-xl bg-gradient-to-r from-primary/10 via-purple-500/10 to-transparent border border-primary/25 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-primary/20 text-primary shrink-0">
+                  <Flame size={15} />
+                </div>
+                <div>
+                  <span className="text-[9px] font-black uppercase tracking-widest text-primary block">
+                    Real 1% Better Today · {onePercentHistory.length} Wins ({realEdgeMultiplier}x Growth)
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={tailoringEdge}
+                onClick={async () => {
+                  setTailoringEdge(true);
+                  try {
+                    const b = await generateWholeAppBriefing(state);
+                    setAiTailoredEdge(b.onePercentAction);
+                    setCustomEdgeInput(b.onePercentAction);
+                    toast.success(`AI prescribed 1% edge for ${b.bottleneckPillar === 'Health' ? 'Body' : b.bottleneckPillar}!`);
+                  } finally {
+                    setTailoringEdge(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/30 text-[10px] font-black uppercase text-purple-200 flex items-center gap-1"
+              >
+                <Sparkles size={11} />
+                {tailoringEdge ? 'Analyzing...' : 'AI Tailor'}
+              </button>
             </div>
-            <div>
-              <span className="text-[9px] font-black uppercase tracking-widest text-primary block mb-0.5">
-                The 1% Atomic Compounding Benchmark
-              </span>
-              <p className="text-xs text-textMain/90 font-medium">
-                {telemetry.onePercentOverloadTarget}
-              </p>
-            </div>
+
+            <p className="text-xs text-textMain/95 font-medium leading-relaxed">
+              {aiTailoredEdge || telemetry.onePercentOverloadTarget}
+            </p>
+
+            {!todayEdgeDone ? (
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={customEdgeInput}
+                  onChange={e => setCustomEdgeInput(e.target.value)}
+                  placeholder="Optional: type your own 1% upgrade today..."
+                  className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-textMain outline-none focus:border-primary"
+                />
+                <button
+                  type="button"
+                  disabled={claimingEdge}
+                  onClick={async () => {
+                    if (claimingEdge || todayEdgeDone) return;
+                    setClaimingEdge(true);
+                    try {
+                      const targetPillar = telemetry.pillarDiagnostic.bottleneck.pillar;
+                      const challenge = (customEdgeInput || aiTailoredEdge || telemetry.onePercentOverloadTarget).trim().slice(0, 180);
+                      const nextHistory = [
+                        { date: todayStr, pillar: targetPillar, challenge, xpAwarded: 20 },
+                        ...onePercentHistory.filter(h => h?.date !== todayStr),
+                      ].slice(0, 365);
+                      await updateProfile({ settings: { onePercentHistory: nextHistory } });
+                      await addXp(targetPillar, `1% Daily Edge: ${challenge.slice(0, 50)}`, 20);
+                      audio.playSuccess();
+                      toast.success(`🔥 1% Better Logged! +20 ${targetPillar === 'Health' ? 'Body' : targetPillar} XP (Edge: ${Math.pow(1.01, nextHistory.length).toFixed(2)}x)`);
+                    } finally {
+                      setClaimingEdge(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-[11px] font-black uppercase tracking-wider shrink-0 transition-all"
+                >
+                  {claimingEdge ? 'Logging...' : 'Complete 1% Edge (+20 XP)'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-[11px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3 py-2">
+                <span>✓ Today’s 1% Edge Claimed ({onePercentHistory.find(h => h.date === todayStr)?.challenge})</span>
+                <span className="font-mono">{realEdgeMultiplier}x</span>
+              </div>
+            )}
           </div>
         </div>
 

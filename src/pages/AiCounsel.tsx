@@ -13,6 +13,7 @@ import {
   queryCounselChat, 
   generateStrategyReport, 
   optimizeSchedule, 
+  buildFullAppTelemetrySummary,
   isApiKeyConfigured
 } from '../lib/aiService';
 import type { ChatMessage } from '../lib/aiService';
@@ -64,8 +65,8 @@ export function AiCounsel() {
   const [userTasks, setUserTasks] = useState<SavedTask[]>([]);
   const [optimizedTasksList, setOptimizedTasksList] = useState<any[]>([]);
 
-  // Telemetry Sync States for dynamic AI coaching
-  const [syncAppData, setSyncAppData] = useState(false);
+  // Telemetry Sync States for dynamic AI coaching (always synced by default so AI sees entire app)
+  const [syncAppData, setSyncAppData] = useState(true);
   const [readinessScore, setReadinessScore] = useState(100);
   const [completedHabitsCount, setCompletedHabitsCount] = useState(0);
   const [totalHabitsCount, setTotalHabitsCount] = useState(0);
@@ -199,11 +200,14 @@ How shall we optimize your path today? You can converse with me directly, compil
     // Compile dynamic live OS telemetry if sync is enabled
     const appDataPayload = syncAppData ? {
       displayName: state.displayName,
+      userTrack: state.userTrack,
       archetype: state.archetype,
       streakCount: state.streakCount,
       goals: Array.isArray(state.goals) ? state.goals.join(', ') : state.goals,
       levels: state.level,
       xp: state.xp,
+      settings: state.settings,
+      fullSummary: buildFullAppTelemetrySummary(state),
       timetableTasks: userTasks,
       investments: loggedInvestments,
       completedHabitsCount,
@@ -241,13 +245,15 @@ How shall we optimize your path today? You can converse with me directly, compil
     try {
       const report = await generateStrategyReport({
         displayName: state.displayName,
+        userTrack: state.userTrack,
         archetype: state.archetype,
         level: state.level,
         xp: state.xp,
         totalXp: state.totalXp,
         totalLevel: state.totalLevel,
         streakCount: state.streakCount,
-        goals: Array.isArray(state.goals) ? state.goals.join(', ') : (state.goals || '')
+        goals: Array.isArray(state.goals) ? state.goals.join(', ') : (state.goals || ''),
+        settings: state.settings,
       });
       setStrategyReport(report);
       audio.playSuccess();
@@ -304,7 +310,8 @@ How shall we optimize your path today? You can converse with me directly, compil
         Study: 'study',
         Health: 'gym',
         Finance: 'work',
-        Mind: 'mind'
+        Mind: 'mind',
+        Comms: 'comms',
       };
 
       return {

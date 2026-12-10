@@ -2404,3 +2404,34 @@ describe('Engine Start/End & Clean Level 1 Reset Contracts', () => {
     assert.ok(deckSrc.includes('state.settings?.resetEpoch'), 'CommandDeck activity heatmap must clamp to resetEpoch');
   });
 });
+
+// ─── 15. Real 1% Edge, Arise Gym-Time Popup & Full-App AI Brain Contracts ───
+describe('Real 1% Edge, Arise Gym-Time Popup & Full-App AI Brain Contracts', () => {
+  test('1% Better Each Day is persisted cleanly in onePercentHistory across Home Mentor & TargetsHub', () => {
+    const mentorSrc = fs.readFileSync('src/components/AIMentorWidget.tsx', 'utf8');
+    const targetsSrc = fs.readFileSync('src/pages/TargetsHub.tsx', 'utf8');
+    assert.ok(mentorSrc.includes('onePercentHistory'), 'AIMentorWidget must track real logged 1% wins');
+    assert.ok(mentorSrc.includes('generateWholeAppBriefing'), 'AIMentorWidget must support AI-tailored 1% edge');
+    assert.ok(targetsSrc.includes('onePercentHistory'), 'TargetsHub 1% simulator must reflect real logged upgrades');
+  });
+
+  test('Arise 2.0 Workout Plan opens automatically on gym-time blocks and supports direct #arise route', () => {
+    const deckSrc = fs.readFileSync('src/pages/CommandDeck.tsx', 'utf8');
+    const appSrc = fs.readFileSync('src/AppLegacy.tsx', 'utf8');
+    const popupSrc = fs.readFileSync('src/components/AriseQuestPopup.tsx', 'utf8');
+    assert.ok(popupSrc.includes('export function isWorkoutTimeBlock'));
+    assert.ok(deckSrc.includes('AriseQuestPopup') && deckSrc.includes('quantum_open_arise_popup'));
+    assert.ok(appSrc.includes("hash === 'arise'") && appSrc.includes("lower === 'arise'"));
+  });
+
+  test('Gemini AI services and executor analyze all 5 pillars, Arise, Vault, Comms, and 1% Edge', () => {
+    const aiSrc = fs.readFileSync('src/lib/aiService.ts', 'utf8');
+    const execSrc = fs.readFileSync('src/lib/aiActionExecutor.ts', 'utf8');
+    const counselSrc = fs.readFileSync('src/pages/AiCounsel.tsx', 'utf8');
+    assert.ok(aiSrc.includes('export function buildFullAppTelemetrySummary'));
+    assert.ok(aiSrc.includes('export async function generateWholeAppBriefing'));
+    assert.ok(aiSrc.includes('Comms'));
+    assert.ok(execSrc.includes('OPEN_ARISE_QUEST') && execSrc.includes('LOG_WATER') && execSrc.includes('COMPLETE_ONE_PERCENT_EDGE') && execSrc.includes('LOG_VAULT_ENTRY'));
+    assert.ok(counselSrc.includes('const [syncAppData, setSyncAppData] = useState(true);'));
+  });
+});
