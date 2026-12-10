@@ -20,6 +20,11 @@ import {
 import { syncHabitFromExternal } from '../lib/autoSync';
 import { getTrackConfig } from '../lib/trackConfig';
 import { isWorkoutTimeBlock } from './AriseQuestPopup';
+import {
+  canStartScheduledBlock,
+  computeCanonicalScheduledEndMs,
+  computeCanonicalSessionClock,
+} from '../lib/protocolRules';
 import toast from 'react-hot-toast';
 
 const inFlightSessionCompletions = new Set<string>();
@@ -232,6 +237,15 @@ export function EngineCard() {
   const [sessionStartTime, setSessionStartTime] = useState<string | null>(null);
   const [sessionTaskId, setSessionTaskId] = useState<string | number | null>(null);
   const [sessionTaskTitle, setSessionTaskTitle] = useState<string>('');
+  const [sessionMeta, setSessionMeta] = useState<{
+    sessionId: string;
+    start: string;
+    end: string;
+    scheduledEndAtMs: number;
+    plannedDurationMins: number;
+    pillar?: string;
+    task_target?: string;
+  } | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [showEndModal, setShowEndModal] = useState(false);
   const [endStatus, setEndStatus] = useState<'completed' | 'left_midway'>('completed');
@@ -525,6 +539,18 @@ export function EngineCard() {
 
           if (sessionStartDate === todayStr || stillActiveOvernight) {
             const elapsed = Math.floor((Date.now() - new Date(savedSession.startTime).getTime()) / 1000);
+            const restoredStartMs = new Date(savedSession.startTime).getTime();
+            const restoredPlannedMins = Number(
+              savedSession.plannedDurationMins ||
+              calculateScheduledDuration(tStart, tEnd, Number((matchingTask as any)?.duration_minutes || 45))
+            );
+            const restoredEndAtMs = Number(
+              savedSession.scheduledEndAtMs ||
+              computeCanonicalScheduledEndMs(restoredStartMs, tStart, tEnd, restoredPlannedMins)
+            );
+            const resolvedStartStr = tStart || 'Focus';
+            const resolvedEndStr = tEnd || `${restoredPlannedMins}m`;
+
             isSessionActiveRef.current = true;
             sessionStartTimeRef.current = savedSession.startTime;
             sessionTaskIdRef.current = savedSession.taskId;
@@ -534,6 +560,15 @@ export function EngineCard() {
             setSessionStartTime(savedSession.startTime);
             setSessionTaskId(savedSession.taskId);
             setSessionTaskTitle(savedSession.taskTitle || '');
+            setSessionMeta({
+              sessionId: String(savedSession.sessionId || `sess-${restoredStartMs}`),
+              start: resolvedStartStr,
+              end: resolvedEndStr,
+              scheduledEndAtMs: restoredEndAtMs,
+              plannedDurationMins: restoredPlannedMins,
+              pillar: (matchingTask as any)?.pillar || savedSession.pillar || 'Mind',
+              task_target: (matchingTask as any)?.task_target || savedSession.task_target || 'Medium',
+            });
             setElapsedSeconds(elapsed > 0 ? elapsed : 0);
           } else if (savedSession.startTime) {
             // Yesterday's session (e.g. Sleep Protocol triggered last night!) ended before morning -> auto-reconcile instead of erasing!
@@ -1343,6 +1378,15 @@ export function EngineCard() {
 
     hydratedCloudSessionStartRef.current = cloudSession.startTime;
     const elapsed = Math.max(0, Math.floor((Date.now() - new Date(cloudSession.startTime).getTime()) / 1000));
+    const cloudStartMs = new Date(cloudSession.startTime).getTime();
+    const cloudPlannedMins = Number(
+      cloudSession.plannedDurationMins ||
+      calculateScheduledDuration(tStart, tEnd, Number((matchedTask as any)?.duration_minutes || 45))
+    );
+    const cloudEndAtMs = Number(
+      cloudSession.scheduledEndAtMs ||
+      computeCanonicalScheduledEndMs(cloudStartMs, tStart, tEnd, cloudPlannedMins)
+    );
     isSessionActiveRef.current = true;
     sessionStartTimeRef.current = cloudSession.startTime;
     sessionTaskIdRef.current = cloudSession.taskId;
@@ -1352,6 +1396,15 @@ export function EngineCard() {
     setSessionStartTime(cloudSession.startTime);
     setSessionTaskId(cloudSession.taskId);
     setSessionTaskTitle(cloudSession.taskTitle || '');
+    setSessionMeta({
+      sessionId: String(cloudSession.sessionId || `sess-${cloudStartMs}`),
+      start: tStart || 'Focus',
+      end: tEnd || `${cloudPlannedMins}m`,
+      scheduledEndAtMs: cloudEndAtMs,
+      plannedDurationMins: cloudPlannedMins,
+      pillar: (matchedTask as any)?.pillar || cloudSession.pillar || 'Mind',
+      task_target: (matchedTask as any)?.task_target || cloudSession.task_target || 'Medium',
+    });
     setElapsedSeconds(elapsed);
     try {
       const activeUid = progressionState?.userId || userId || 'default';
@@ -1361,25 +1414,60 @@ export function EngineCard() {
 
   const handleStartSession = (taskOverride?: Task | null) => {
     audio.playClick();
-    const target = taskOverride || activeTask || nextUncompletedTask || {
-      id: `bonus-focus-${getTodayString()}`,
-      start: '00:00',
-      end: '23:59',
-      title: 'Deep Work Focus Session',
-      statusMsg: 'Bonus Discipline Focus...',
+    const now = new Date();
+    const scheduledCandidate = taskOverride !== undefined ? taskOverride : activeTask;
+
+    if (scheduledCandidate) {
+      const eligibility = canStartScheduledBlock(
+        {
+          title: scheduledCandidate.title,
+          start: (scheduledCandidate as any).start || (scheduledCandidate as any).timeStart,
+          end: (scheduledCandidate as any).end || (scheduledCandidate as any).timeEnd,
+        },
+        now
+      );
+      if (!eligibility.allowed) {
+        toast(eligibility.reason || `Up next at ${eligibility.startsAt}`, { icon: '⏳' });
+        return;
+      }
+    }
+
+    const fmtHHMM = (d: Date) =>
+      `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const freeStartMs = now.getTime();
+    const freeEndDate = new Date(freeStartMs + 45 * 60000);
+
+    const target: Task = scheduledCandidate || {
+      id: `bonus-focus-${getTodayString()}-${freeStartMs}`,
+      start: fmtHHMM(now),
+      end: fmtHHMM(freeEndDate),
+      title: 'Free Focus Session',
+      statusMsg: 'Unscheduled Deep Work...',
       pillar: 'Mind',
       task_target: 'Medium',
     };
-    if (taskOverride || !activeTask) {
+    if (taskOverride === null || !activeTask) {
       setManualTaskOverride(target);
     }
-    const startIso = new Date().toISOString();
+    const startIso = now.toISOString();
+    const tStartVal = (target as any).start || (target as any).timeStart || fmtHHMM(now);
+    const tEndVal = (target as any).end || (target as any).timeEnd || fmtHHMM(freeEndDate);
+    const plannedDurationMins = scheduledCandidate
+      ? calculateScheduledDuration(tStartVal, tEndVal, Number((target as any).duration_minutes || (target as any).duration || 45))
+      : 45;
+    const scheduledEndAtMs = computeCanonicalScheduledEndMs(freeStartMs, tStartVal, tEndVal, plannedDurationMins);
+    const sessionId = `sess-${freeStartMs}-${Math.random().toString(36).slice(2, 6)}`;
+
     const activeUid = progressionState?.userId || userId || 'default';
     const sessionPayload = {
+      sessionId,
       taskId: target.id,
       taskTitle: target.title,
-      start: (target as any).start || (target as any).timeStart,
-      end: (target as any).end || (target as any).timeEnd,
+      start: tStartVal,
+      end: tEndVal,
+      scheduledEndAtMs,
+      plannedDurationMins,
+      pausedMs: 0,
       pillar: (target as any).pillar || 'Mind',
       task_target: (target as any).task_target || 'Medium',
       startTime: startIso,
@@ -1396,6 +1484,15 @@ export function EngineCard() {
     setSessionStartTime(startIso);
     setSessionTaskId(target.id);
     setSessionTaskTitle(target.title);
+    setSessionMeta({
+      sessionId,
+      start: tStartVal,
+      end: tEndVal,
+      scheduledEndAtMs,
+      plannedDurationMins,
+      pillar: sessionPayload.pillar,
+      task_target: sessionPayload.task_target,
+    });
     setIsSessionActive(true);
     setElapsedSeconds(0);
 
@@ -1418,6 +1515,7 @@ export function EngineCard() {
     setSessionStartTime(null);
     setSessionTaskId(null);
     setSessionTaskTitle('');
+    setSessionMeta(null);
     setElapsedSeconds(0);
     setShowEndModal(false);
     setManualTaskOverride(null);
@@ -1444,11 +1542,12 @@ export function EngineCard() {
         ? ({
             id: sessionTaskIdRef.current || sessionTaskId,
             title: sessionTaskTitleRef.current || sessionTaskTitle || 'Focus Session',
-            start: '00:00',
-            end: '23:59',
-            pillar: 'Mind',
-            task_target: 'Medium',
-          } as Task)
+            start: sessionMeta?.start || '',
+            end: sessionMeta?.end || '',
+            duration_minutes: sessionMeta?.plannedDurationMins || 45,
+            pillar: sessionMeta?.pillar || 'Mind',
+            task_target: sessionMeta?.task_target || 'Medium',
+          } as any as Task)
         : null);
 
     if (!targetTask) return;
@@ -1465,6 +1564,7 @@ export function EngineCard() {
 
     const todayStr = getTodayString();
     const activeStartIso = sessionStartTime || sessionStartTimeRef.current || new Date().toISOString();
+    const realElapsedSecs = Math.max(elapsedSeconds, Math.floor((Date.now() - new Date(activeStartIso).getTime()) / 1000));
     const lockKey = `${activeUid}:${normalizeExecutionTaskId(targetTask.id)}:${activeStartIso}`;
     if (isAutoCompletingRef.current || inFlightSessionCompletions.has(lockKey)) return;
     isAutoCompletingRef.current = true;
@@ -1481,6 +1581,7 @@ export function EngineCard() {
     setSessionStartTime(null);
     setSessionTaskId(null);
     setSessionTaskTitle('');
+    setSessionMeta(null);
     setElapsedSeconds(0);
     setShowEndModal(false);
     setManualTaskOverride(null);
@@ -1502,11 +1603,11 @@ export function EngineCard() {
       else if (tTarget === 'Medium') maxAssignedXp = 60;
       else if (tTarget === 'Low') maxAssignedXp = 40;
 
-      // Calculate duration in minutes
+      // Calculate duration in minutes using canonical elapsed seconds & scheduled duration
       const tStart = (targetTask as any).start || (targetTask as any).timeStart;
       const tEnd = (targetTask as any).end || (targetTask as any).timeEnd;
-      const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((targetTask as any).duration_minutes || (targetTask as any).duration || 45));
-      const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
+      const scheduledDuration = sessionMeta?.plannedDurationMins || calculateScheduledDuration(tStart, tEnd, Number((targetTask as any).duration_minutes || (targetTask as any).duration || 45));
+      const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(realElapsedSecs / 60)));
 
       const todayDow = new Date().getDay();
       const isWknd = todayDow === 0 || todayDow === 6;
@@ -1529,17 +1630,21 @@ export function EngineCard() {
       );
 
       if (awarded) {
+        const isPartialSession = endStatus === 'left_midway' || timePct < 90;
         const parts = [`Time: ${durationSpent}/${scheduledDuration}m (${timePct}%)`, `Base: ${baseEarnedXp}/${maxAssignedXp} XP`];
         if (weekendBonus > 0) parts.push(`Weekend 2x: +${weekendBonus} XP`);
 
         import('react-hot-toast').then(({ default: toast }) => {
-          toast.success(`🎉 Protocol Complete! +${xpEarned} XP Total\n${parts.join(' | ')}`, {
-            duration: 6000,
-          });
+          toast.success(
+            isPartialSession
+              ? `📝 Partial Session Logged! +${xpEarned} XP\n${parts.join(' | ')}`
+              : `🎉 Protocol Complete! +${xpEarned} XP Total\n${parts.join(' | ')}`,
+            { duration: 6000 }
+          );
         });
 
         notifier.send(
-          "Protocol Completed",
+          isPartialSession ? "Partial Session Logged" : "Protocol Completed",
           `+${xpEarned} XP earned for ${targetTask.title}! (${parts.join(' | ')})`,
           { tag: 'task-complete', playSound: true, vibrate: true }
         );
@@ -1810,18 +1915,53 @@ export function EngineCard() {
     return pending.find(t => parseTime(t.start || (t as any).timeStart) >= now) || pending[0];
   })();
 
-  const displayActiveTask = activeTask || (isSessionActive ? (manualTaskOverride || ({ id: sessionTaskId, title: sessionTaskTitle || 'Focus Session', start: '00:00', end: '23:59' } as Task)) : null);
-  const tStart = displayActiveTask ? ((displayActiveTask as any).start || (displayActiveTask as any).timeStart) : '00:00';
-  const tEnd = displayActiveTask ? ((displayActiveTask as any).end || (displayActiveTask as any).timeEnd) : '00:00';
-  const scheduledDuration = displayActiveTask ? calculateScheduledDuration(tStart, tEnd, Number((displayActiveTask as any).duration_minutes || (displayActiveTask as any).duration || 45)) : 45;
+  const resolvedSessionTask = isSessionActive
+    ? schedule.find(t =>
+        normalizeExecutionTaskId(t.id) === normalizeExecutionTaskId(sessionTaskId) ||
+        (t.title && sessionTaskTitle && t.title.trim().toLowerCase() === sessionTaskTitle.trim().toLowerCase())
+      )
+    : null;
+  const displayActiveTask =
+    activeTask ||
+    (isSessionActive
+      ? (manualTaskOverride ||
+          resolvedSessionTask ||
+          ({
+            id: sessionTaskId,
+            title: sessionTaskTitle || 'Focus Session',
+            start: sessionMeta?.start || '',
+            end: sessionMeta?.end || '',
+            duration_minutes: sessionMeta?.plannedDurationMins || 45,
+            pillar: sessionMeta?.pillar || 'Mind',
+            task_target: sessionMeta?.task_target || 'Medium',
+          } as any as Task))
+      : null);
+  const tStart = displayActiveTask ? ((displayActiveTask as any).start || (displayActiveTask as any).timeStart) : '';
+  const tEnd = displayActiveTask ? ((displayActiveTask as any).end || (displayActiveTask as any).timeEnd) : '';
+  const scheduledDuration = displayActiveTask
+    ? (sessionMeta?.plannedDurationMins && isSessionActive
+        ? sessionMeta.plannedDurationMins
+        : calculateScheduledDuration(tStart, tEnd, Number((displayActiveTask as any).duration_minutes || (displayActiveTask as any).duration || 45)))
+    : 45;
   const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
 
-  const progress = isSessionActive 
-    ? Math.min(100, (elapsedSeconds / (scheduledDuration * 60)) * 100)
-    : 0;
+  const actualStartMs = sessionStartTime ? new Date(sessionStartTime).getTime() : currentTime.getTime();
+  const canonicalEndMs = isSessionActive
+    ? (sessionMeta?.scheduledEndAtMs || computeCanonicalScheduledEndMs(actualStartMs, tStart, tEnd, scheduledDuration))
+    : currentTime.getTime();
+  const canonicalClock = isSessionActive
+    ? computeCanonicalSessionClock({
+        actualStartAtMs: actualStartMs,
+        scheduledEndAtMs: canonicalEndMs,
+        plannedDurationMins: scheduledDuration,
+        nowMs: currentTime.getTime(),
+      })
+    : { elapsedSeconds: 0, elapsedMins: 0, remainingSeconds: 0, remainingMins: 0, progressPct: 0 };
+
+  const progress = isSessionActive ? canonicalClock.progressPct : 0;
 
   const timeRemaining = isSessionActive
-    ? `Focus Countdown: ${Math.max(0, scheduledDuration - Math.floor(elapsedSeconds / 60))}m remaining`
+    ? `Focus Countdown: ${canonicalClock.remainingMins}m remaining`
     : nextTask 
       ? `Next Sequence: ${nextTask.title} at ${nextTask.start || (nextTask as any).timeStart}`
       : 'Awaiting next sequence...';
@@ -2094,13 +2234,39 @@ export function EngineCard() {
                   Start Focus
                 </button>
               ) : nextUncompletedTask ? (
-                <button
-                  onClick={() => handleStartSession(nextUncompletedTask)}
-                  className="py-2 px-4 md:py-3 md:px-5 text-xs md:text-sm rounded-xl font-black uppercase tracking-wider transition-all bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30"
-                  title={`Start ${nextUncompletedTask.title} early`}
-                >
-                  Start Next
-                </button>
+                canStartScheduledBlock(
+                  {
+                    title: nextUncompletedTask.title,
+                    start: (nextUncompletedTask as any).start || (nextUncompletedTask as any).timeStart,
+                    end: (nextUncompletedTask as any).end || (nextUncompletedTask as any).timeEnd,
+                  },
+                  currentTime
+                ).allowed ? (
+                  <button
+                    onClick={() => handleStartSession(nextUncompletedTask)}
+                    className="py-2 px-4 md:py-3 md:px-5 text-xs md:text-sm rounded-xl font-black uppercase tracking-wider transition-all bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30"
+                  >
+                    Start Next
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled
+                      className="py-2 px-3 md:py-2.5 md:px-4 text-[10px] md:text-xs rounded-xl font-black uppercase tracking-wider bg-white/5 text-textMuted border border-white/10 opacity-70 cursor-not-allowed"
+                      title={`Scheduled for ${(nextUncompletedTask as any).start || (nextUncompletedTask as any).timeStart}`}
+                    >
+                      Up next at {(nextUncompletedTask as any).start || (nextUncompletedTask as any).timeStart}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartSession(null)}
+                      className="py-2 px-3 md:py-2.5 md:px-4 text-[10px] md:text-xs rounded-xl font-black uppercase tracking-wider transition-all bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25"
+                    >
+                      Free Focus
+                    </button>
+                  </div>
+                )
               ) : (
                 <button
                   onClick={() => handleStartSession(null)}

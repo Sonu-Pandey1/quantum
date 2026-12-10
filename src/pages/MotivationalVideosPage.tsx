@@ -245,32 +245,29 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
     }
   };
 
-  // Trigger XP deduction and track daily reel count (max 10 reels/day) on view or scroll
+  // Navigating/previewing reels via Next/Prev does NOT penalize XP until user explicitly confirms watch/playback
   useEffect(() => {
     if (viewMode !== 'reels') return;
-    const currentVideo = filteredVideos[activeIndex];
-    if (!currentVideo) return;
+    setDailyViewedIds(getDailyViewedReelIds(userId));
+  }, [activeIndex, viewMode, userId]);
 
+  const handleConfirmWatchReel = (video: MotivationalVideo) => {
     const currentViews = getDailyViewedReelIds(userId);
-    const isAlreadyViewedToday = currentViews.includes(currentVideo.id);
-
-    // If 10 reels have already been viewed and this is a new unviewed reel, enforce daily cap
+    const isAlreadyViewedToday = currentViews.includes(video.id);
     if (!isAlreadyViewedToday && currentViews.length >= DAILY_REELS_LIMIT) {
+      toast.error(`Daily Reels Limit Reached (${DAILY_REELS_LIMIT}/${DAILY_REELS_LIMIT})`);
       setDailyViewedIds(currentViews);
       return;
     }
-
-    // Record view in daily quota
-    const recordResult = recordDailyReelView(currentVideo.id, userId);
+    const recordResult = recordDailyReelView(video.id, userId);
     const updatedViews = getDailyViewedReelIds(userId);
-    const serializedViews = JSON.stringify(updatedViews);
-    setDailyViewedIds(prev => (JSON.stringify(prev) === serializedViews ? prev : updatedViews));
-
-    // Deduct dopamine cost if not yet deducted
-    if (!currentVideo.xpDeducted) {
-      handleApplyDopamineCost(currentVideo, recordResult.viewedCount);
+    setDailyViewedIds(updatedViews);
+    if (!video.xpDeducted) {
+      void handleApplyDopamineCost(video, recordResult.viewedCount);
+    } else {
+      toast('Watch already logged for this reel.');
     }
-  }, [activeIndex, viewMode, filteredVideos, userId]);
+  };
 
   // Is daily limit reached?
   const isDailyLimitReached = dailyViewedIds.length >= DAILY_REELS_LIMIT;
@@ -798,18 +795,23 @@ export function MotivationalVideosPage({ onBack }: MotivationalVideosPageProps) 
                           </button>
                         </div>
 
-                        {/* -15 Mind XP Dopamine Cost Status */}
-                        <div className="w-full py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-black/60 backdrop-blur-md border border-rose-500/30 flex items-center justify-between gap-2 shadow-lg pointer-events-auto">
+                        {/* Dopamine Cost Status — only charged on confirmed Watch (never on Next preview) */}
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmWatchReel(video)}
+                          className="w-full py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-black/60 hover:bg-black/80 backdrop-blur-md border border-rose-500/30 flex items-center justify-between gap-2 shadow-lg pointer-events-auto transition-all"
+                          title="Record confirmed reel watch (Free buffer for first 3/day)"
+                        >
                           <div className="flex items-center gap-1.5 min-w-0">
                             <AlertTriangle size={13} className="text-rose-400 shrink-0" />
                             <span className="text-[10px] sm:text-xs font-bold text-rose-300 truncate">
-                              {video.xpDeducted ? 'Dopamine Cost Applied' : 'View / Scroll Cost'}
+                              {video.xpDeducted ? 'Watch Logged ✓' : 'Log Watched Reel'}
                             </span>
                           </div>
                           <span className="text-[10px] sm:text-xs font-black font-mono text-rose-300 bg-rose-500/25 px-1.5 py-0.5 rounded-md border border-rose-500/40 shrink-0">
-                            -15 XP
+                            {video.xpDeducted ? 'Logged' : 'Tiered Cost'}
                           </span>
-                        </div>
+                        </button>
                       </div>
 
                       {/* Floating Right Action Rail (Shorts / Reels Style) */}

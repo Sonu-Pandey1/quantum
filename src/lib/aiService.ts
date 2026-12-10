@@ -71,7 +71,7 @@ export function buildFullAppTelemetrySummary(state: {
     `Goals: ${Array.isArray(state.goals) ? state.goals.join(', ') : (state.goals || 'None set')}`,
     `Arise 2.0 Body: ${ariseProfile.weightKg}kg -> Target ${ariseProfile.targetWeightKg}kg (${ariseProfile.goal}, ${ariseProfile.dietPreference || 'non-veg'}) | Today Split: ${questPreview.questTitle} (${setsDoneCount} sets done today, ${ariseStats.totalAriseWorkouts || 0} lifetime sessions, ${ariseStats.totalVolumeKg || 0}kg total volume)`,
     `Vault Finance (${currency}): Income=${currency}${budget.totalIncome}, Needs=${budget.needsPct}% (target 50%), Wants=${budget.wantsPct}% (target 30%), Savings/Assets=${budget.savingsPct}% (${vaultLedger.length} entries)`,
-    `Comms Dojo: ${commsHistory.length} drills logged${lastComms ? ` | Latest: "${lastComms.title}" (${lastComms.wpm} WPM, ${lastComms.fillerCount} fillers)` : ''}`,
+    `Comms Dojo: ${commsHistory.length} drills logged${lastComms ? ` | Latest: "${lastComms.title}" (${lastComms.wpm ? `${lastComms.wpm} WPM` : 'Untimed Draft'}, ${lastComms.fillerCount} fillers)` : ''}`,
     `1% Daily Compounding: ${onePercentCount} real 1% wins logged (Real Edge Multiplier: ${Math.pow(1.01, onePercentCount).toFixed(2)}x)`,
     `Active Setup: ${timetable.length} timetable blocks | ${habits.length} tracked habits`,
   ].join('\n');
@@ -220,7 +220,21 @@ export function isApiKeyConfigured(): boolean {
 export async function callGemini(prompt: string, systemInstruction?: string, jsonMode: boolean = false): Promise<string> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
-    throw new Error('Neural API Key not configured. Please input your Gemini API Key in the System tab.');
+    // Try optional server-side proxy (/api/ai) so shared deployments never expose keys in client bundles
+    if (typeof fetch === 'function' && typeof window !== 'undefined') {
+      try {
+        const proxyRes = await fetch('/api/ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt, systemInstruction, jsonMode }),
+        });
+        if (proxyRes.ok) {
+          const payload = await proxyRes.json().catch(() => ({}));
+          if (payload?.text) return String(payload.text);
+        }
+      } catch {}
+    }
+    throw new Error('Neural API Key not configured. Add your Gemini API Key in Settings or configure GEMINI_API_KEY on /api/ai.');
   }
 
   const models = ['gemini-1.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash'];

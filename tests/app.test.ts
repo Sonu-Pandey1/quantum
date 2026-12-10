@@ -30,8 +30,21 @@ import {
   DEFAULT_ARISE_PROFILE,
   getMealsForDiet,
   buildAriseDailyQuest,
+  recalculateWorkoutSessionTotals,
 } from '../src/lib/ariseData.ts';
+import { TRACK_CONFIGS } from '../src/lib/trackConfig.ts';
 import { computeBudget503020 } from '../src/lib/vaultMath.ts';
+import {
+  normalizeHabitRecords,
+  validateTimetableTasks,
+  canStartScheduledBlock,
+  computeCanonicalScheduledEndMs,
+  computeCanonicalSessionClock,
+  computeVaultFinancials,
+  evaluatePracticeAnswerRubric,
+  computeCommsMetrics,
+  computeDraftFingerprint,
+} from '../src/lib/protocolRules.ts';
 
 // ─── 1. Streak & Shield Matrix Protection Logic Tests ──────────────────
 describe('Streak & Shield Matrix Logic', () => {
@@ -2432,6 +2445,187 @@ describe('Real 1% Edge, Arise Gym-Time Popup & Full-App AI Brain Contracts', () 
     assert.ok(aiSrc.includes('export async function generateWholeAppBriefing'));
     assert.ok(aiSrc.includes('Comms'));
     assert.ok(execSrc.includes('OPEN_ARISE_QUEST') && execSrc.includes('LOG_WATER') && execSrc.includes('COMPLETE_ONE_PERCENT_EDGE') && execSrc.includes('LOG_VAULT_ENTRY'));
-    assert.ok(counselSrc.includes('const [syncAppData, setSyncAppData] = useState(true);'));
+    assert.ok(counselSrc.includes('const [syncAppData, setSyncAppData] = useState(false);'));
+  });
+});
+
+// ─── 16. Test 5 Release Gate & Integrity Contracts ──────────────────────────
+describe('Test 5 Release Gate & Data Integrity Contracts', () => {
+  test('Track preset habits (.name) normalize cleanly and never block Timetable saves', () => {
+    const presetHabits = [
+      { id: 'h-dev-1', name: 'Deep Work Coding', pillar: 'Study', dailyGoal: 1, habitType: 'check', xpReward: 35 },
+    ];
+    const normalized = normalizeHabitRecords(presetHabits);
+    assert.equal(normalized.length, 1);
+    assert.equal(normalized[0].name, 'Deep Work Coding');
+    assert.equal(normalized[0].title, 'Deep Work Coding');
+
+    const ttCheck = validateTimetableTasks([
+      { title: 'Evening Review', start: '17:15', end: '17:20' },
+    ]);
+    assert.equal(ttCheck.valid, true);
+
+    const ctrlSrc = fs.readFileSync('src/pages/ControlRoom.tsx', 'utf8');
+    assert.ok(!ctrlSrc.includes('Habit #${i+1} is missing title'), 'Must not block timetable save on TrackHabitPreset .name field');
+  });
+
+  test('Engine locks future scheduled blocks until start time and keeps canonical clock consistent across overnight & refresh', () => {
+    const nowAt1533 = new Date('2026-12-10T15:33:00');
+    const lockFuture = canStartScheduledBlock({ title: 'Evening Speaking', start: '18:00', end: '18:30' }, nowAt1533);
+    assert.equal(lockFuture.allowed, false);
+    assert.equal(lockFuture.startsAt, '18:00');
+
+    const nowAt1805 = new Date('2026-12-10T18:05:00');
+    const allowActive = canStartScheduledBlock({ title: 'Evening Speaking', start: '18:00', end: '18:30' }, nowAt1805);
+    assert.equal(allowActive.allowed, true);
+
+    // Overnight block 23:00 -> 06:30 starts cleanly without 1437-minute bug
+    const startMs = new Date('2026-12-10T23:05:00').getTime();
+    const endMs = computeCanonicalScheduledEndMs(startMs, '23:00', '06:30', 450);
+    const checkNowMs = new Date('2026-12-11T05:30:00').getTime();
+    const clock = computeCanonicalSessionClock({
+      actualStartAtMs: startMs,
+      scheduledEndAtMs: endMs,
+      plannedDurationMins: 450,
+      nowMs: checkNowMs,
+    });
+    assert.equal(clock.remainingMins, 60);
+    assert.ok(clock.elapsedMins > 380 && clock.elapsedMins < 395);
+  });
+
+  test('Vault cash-to-investment Transfer preserves net worth without double-counting and deletes by remoteId', () => {
+    const fin = computeVaultFinancials([
+      { type: 'income', amount: 10000 },
+      { type: 'transfer', amount: 3000 },
+    ]);
+    assert.equal(fin.cashReserve, 7000);
+    assert.equal(fin.totalInvestments, 3000);
+    assert.equal(fin.netWorth, 10000);
+
+    const vaultSrc = fs.readFileSync('src/pages/Vault.tsx', 'utf8');
+    assert.ok(vaultSrc.includes('Transfer (Cash'), 'Vault modal must offer Transfer option');
+    assert.ok(!vaultSrc.includes(".eq('description', targetEntry.title).eq('amount', targetEntry.amount)"), 'Vault delete must use exact ID, never description+amount');
+  });
+
+  test('PracticeHub rubric rejects partial comparison answers ("DO repeats code") while accepting complete concepts', () => {
+    const abapLoopsQ = {
+      id: 'abap-015',
+      category: 'ABAP',
+      difficulty: 'Easy',
+      title: 'Difference between DO, WHILE, LOOP',
+      logic: 'DO runs N times; WHILE runs as long as condition holds; LOOP AT iterates over internal tables',
+      correctAnswer: 'iteration',
+    };
+
+    const partial = evaluatePracticeAnswerRubric(abapLoopsQ, 'DO repeats code');
+    assert.equal(partial.isValid, false);
+    assert.ok(partial.missingConcepts.includes('WHILE') && partial.missingConcepts.includes('LOOP'));
+
+    const complete = evaluatePracticeAnswerRubric(
+      abapLoopsQ,
+      'DO executes unconditionally N times, WHILE checks a condition each iteration, and LOOP AT steps through rows of an internal table.'
+    );
+    assert.equal(complete.isValid, true);
+
+    const practiceSrc = fs.readFileSync('src/pages/PracticeHub.tsx', 'utf8');
+    assert.ok(practiceSrc.includes('new Worker('), 'PracticeHub JS runner must isolate code execution in a Web Worker');
+  });
+
+  test('CommsDojo omits WPM on untimed drafts, fingerprints duplicates, and preserves 5-field outlines', () => {
+    const untimed = computeCommsMetrics('Clear bullet summary with nineteen words to check that zero second drafts do not fake WPM', 0);
+    assert.equal(untimed.isTimed, false);
+    assert.equal(untimed.wpm, null);
+
+    const timed = computeCommsMetrics('One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen', 30);
+    assert.equal(timed.isTimed, true);
+    assert.equal(timed.wpm, 30);
+
+    const fp1 = computeDraftFingerprint('sc-1', 'My   draft   text ', 'typed');
+    const fp2 = computeDraftFingerprint('sc-1', 'my draft text', 'typed');
+    assert.equal(fp1, fp2);
+
+    const commsSrc = fs.readFileSync('src/components/CommsDojo.tsx', 'utf8');
+    assert.ok(commsSrc.includes('outlineData'), 'CommsDojo must persist all 5 outliner fields');
+  });
+
+  test('Arise Bodyweight Only quest prohibits band/kettlebell/gym gear and avoids duplicate exercises', () => {
+    const bwProfile = {
+      ...DEFAULT_ARISE_PROFILE,
+      equipment: 'Bodyweight Only' as const,
+      fitnessLevel: 'Beginner' as const,
+    };
+    for (let day = 0; day < 7; day++) {
+      const q = buildAriseDailyQuest(bwProfile, 1, false, day, DEFAULT_EXCLUDED_EXERCISE_IDS);
+      const ids = q.exercises.map(e => e.id);
+      assert.equal(new Set(ids).size, ids.length, `Day ${day} must not contain duplicate exercise IDs`);
+      for (const ex of q.exercises) {
+        const meta = ARISE_EXERCISES.find(a => a.id === ex.id);
+        assert.ok(meta && meta.equipment === 'home', `${ex.name} must be home equipment`);
+        assert.ok(
+          !/\b(band|kettlebell|barbell|dumbbell|cable|machine)\b/i.test(`${ex.name} ${ex.cue || ''}`),
+          `Bodyweight Only must not include ${ex.name}`
+        );
+      }
+    }
+  });
+});
+
+// ─── 17. Product Enhancement Roadmap (Part C Sensei Outcomes & Linking) ───────
+describe('Sensei Daily Loop, Explicit Habit Links, Workout History & AI Proxy', () => {
+  test('TRACK_CONFIGS tag every non-Mind habit with explicit linkedSource IDs across all 3 tracks', () => {
+    for (const key of ['developer', 'teacher', 'normal'] as const) {
+      const cfg = TRACK_CONFIGS[key];
+      assert.ok(cfg.habits.some(h => h.linkedSource === 'practice_solve'), `${key} must have practice_solve link`);
+      assert.ok(cfg.habits.some(h => h.linkedSource === 'arise_workout'), `${key} must have arise_workout link`);
+      assert.ok(cfg.habits.some(h => h.linkedSource === 'comms_drill'), `${key} must have comms_drill link`);
+      assert.ok(cfg.habits.some(h => h.linkedSource === 'vault_entry'), `${key} must have vault_entry link`);
+    }
+    const syncSrc = fs.readFileSync('src/lib/autoSync.ts', 'utf8');
+    assert.ok(syncSrc.includes('explicitSource === linkedSource') && syncSrc.includes("if (explicitSource === 'manual') continue"));
+  });
+
+  test('recalculateWorkoutSessionTotals recomputes volume and completed counts after editing sets', () => {
+    const edited = recalculateWorkoutSessionTotals({
+      sessionId: 'ws-test-1',
+      date: '2026-12-10',
+      questTitle: 'Push Strength',
+      equipmentMode: 'Full gym',
+      startedAtMs: 1000,
+      endedAtMs: 2401000,
+      durationMins: 40,
+      setsCompleted: 1,
+      totalSets: 2,
+      totalVolumeKg: 0,
+      xpAward: 55,
+      isPartial: true,
+      exercises: [
+        {
+          exerciseId: 'bench-press',
+          name: 'Bench Press',
+          muscleGroup: 'Chest',
+          sets: [
+            { setIndex: 1, weightKg: 60, reps: 10, completed: true },
+            { setIndex: 2, weightKg: 70, reps: 8, completed: true },
+          ],
+        },
+      ],
+    });
+    assert.equal(edited.setsCompleted, 2);
+    assert.equal(edited.totalSets, 2);
+    assert.equal(edited.totalVolumeKg, 600 + 560);
+    assert.equal(edited.isPartial, false);
+  });
+
+  test('Sensei 3-Win Daily Strip, Outcomes-First Analytics, Track-First Onboarding & /api/ai proxy exist', () => {
+    const deckSrc = fs.readFileSync('src/pages/CommandDeck.tsx', 'utf8');
+    const analyticsSrc = fs.readFileSync('src/pages/AnalyticsMatrix.tsx', 'utf8');
+    const onboardingSrc = fs.readFileSync('src/pages/Onboarding.tsx', 'utf8');
+    const aiProxySrc = fs.readFileSync('api/ai.ts', 'utf8');
+    const aiServiceSrc = fs.readFileSync('src/lib/aiService.ts', 'utf8');
+
+    assert.ok(deckSrc.includes('Today’s 3-Win Loop') && deckSrc.includes('1 · Skill Win') && deckSrc.includes('2 · Comms Win') && deckSrc.includes('3 · Body Win'));
+    assert.ok(analyticsSrc.includes('Real Measurable Outcomes') && analyticsSrc.includes('ariseWorkoutHistory'));
+    assert.ok(onboardingSrc.includes('Step 1 of 3 · Identity &amp; Track') && onboardingSrc.includes('configureBodyMetrics'));
+    assert.ok(aiProxySrc.includes('process.env.GEMINI_API_KEY') && aiServiceSrc.includes("fetch('/api/ai'"));
   });
 });

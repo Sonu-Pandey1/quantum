@@ -1,21 +1,32 @@
 import type { Pillar } from '../hooks/useProgression';
 import { isAuthenticatedUid } from './utils';
 
+export type HabitLinkedSource =
+  | 'arise_workout'
+  | 'comms_drill'
+  | 'practice_solve'
+  | 'vault_entry'
+  | 'hydration'
+  | 'sleep'
+  | 'manual';
+
 export interface SyncedHabitResult {
+  syncedHabitIds: string[];
   syncedHabitNames: string[];
   updatedLogs: Record<string, number>;
 }
 
 /**
  * Automatically completes matching Quantum Habits in localStorage when an upstream
- * domain action is fulfilled (e.g., logging hydration target, completing a workout,
- * solving coding challenges, logging Sleep >= 6.5h, or auditing finances in Vault).
+ * domain action is fulfilled. Uses explicit `linkedSource` when configured on the habit,
+ * falling back to pillar + titleRegex only for legacy unlinked habits.
  */
 export function syncHabitFromExternal(
   uid: string,
   titleRegex: RegExp,
   todayStr: string,
-  pillarFilter?: Pillar
+  pillarFilter?: Pillar,
+  linkedSource?: HabitLinkedSource
 ): SyncedHabitResult {
   const habitsKey = `quantum_pulse_habits_${uid}`;
   const logsKey = `quantum_pulse_logs_${uid}`;
@@ -28,7 +39,7 @@ export function syncHabitFromExternal(
   } catch {}
 
   if (!Array.isArray(habitsList) || habitsList.length === 0) {
-    return { syncedHabitNames: [], updatedLogs: {} };
+    return { syncedHabitIds: [], syncedHabitNames: [], updatedLogs: {} };
   }
 
   let logs: Record<string, number> = {};
@@ -43,13 +54,24 @@ export function syncHabitFromExternal(
     if (raw) locks = JSON.parse(raw);
   } catch {}
 
+  const syncedHabitIds: string[] = [];
   const syncedHabitNames: string[] = [];
   let changed = false;
 
   for (const h of habitsList) {
     if (!h || !h.id || !h.name) continue;
-    if (pillarFilter && h.pillar !== pillarFilter) continue;
-    if (!titleRegex.test(h.name)) continue;
+    const explicitSource: string | undefined = h.linkedSource;
+    if (explicitSource === 'manual') continue;
+
+    let isMatch = false;
+    if (explicitSource && linkedSource) {
+      isMatch = explicitSource === linkedSource;
+    } else if (!explicitSource) {
+      if (pillarFilter && h.pillar !== pillarFilter) continue;
+      isMatch = titleRegex.test(h.name);
+    }
+
+    if (!isMatch) continue;
 
     const key = `${h.id}_${todayStr}`;
     const goal = h.habitType === 'counter' ? Math.max(1, Number(h.dailyGoal) || 1) : 1;
@@ -57,6 +79,7 @@ export function syncHabitFromExternal(
     if (current < goal) {
       logs[key] = goal;
       locks[key] = true;
+      syncedHabitIds.push(String(h.id));
       syncedHabitNames.push(h.name);
       changed = true;
     }
@@ -71,7 +94,7 @@ export function syncHabitFromExternal(
     } catch {}
   }
 
-  return { syncedHabitNames, updatedLogs: logs };
+  return { syncedHabitIds, syncedHabitNames, updatedLogs: logs };
 }
 
 /**

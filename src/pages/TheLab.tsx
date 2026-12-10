@@ -14,7 +14,8 @@ import { getLocalDateString, getPreviousLocalDateString, buildExecutionLogId } f
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { ResponsiveContainer, ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { AriseBodyModule, type AriseDailyCloudState, type AriseLastWeightEntry } from '../components/AriseBodyModule';
-import type { AriseBodyProfile, AriseProgramTemplate } from '../lib/ariseData';
+import type { AriseBodyProfile, AriseProgramTemplate, AriseWorkoutSessionRecord } from '../lib/ariseData';
+import { fetchWorkoutHistoryFromSupabase, syncWorkoutSessionToSupabase } from '../lib/ariseSync';
 
 // ─── TYPES ─────────────────────────────────────────────────────────────
 export type BioCategory = 'workout' | 'hydration' | 'sleep' | 'mass' | 'nutrition' | 'protocol';
@@ -471,14 +472,14 @@ export function TheLab() {
   const [mUnit, setMUnit] = useState('mins');
   const [mNotes, setMNotes] = useState('');
   const [generating, setGenerating] = useState(false);
-  const [labTab, setLabTab] = useState<'quest' | 'nutrition' | 'library' | 'telemetry'>('quest');
+  const [labTab, setLabTab] = useState<'quest' | 'nutrition' | 'library' | 'history' | 'telemetry'>('quest');
   const [isRelaxMode, setIsRelaxMode] = useState<boolean>(() => localStorage.getItem(`quantum_pulse_energy_${uid}`) === 'survival');
 
   useEffect(() => {
     const syncRelax = () => setIsRelaxMode(localStorage.getItem(`quantum_pulse_energy_${uid}`) === 'survival');
     const handleSubTab = (e: any) => {
       const tab = e?.detail;
-      if (tab === 'quest' || tab === 'nutrition' || tab === 'library' || tab === 'telemetry') {
+      if (tab === 'quest' || tab === 'nutrition' || tab === 'library' || tab === 'history' || tab === 'telemetry') {
         setLabTab(tab);
       }
     };
@@ -488,6 +489,16 @@ export function TheLab() {
       window.removeEventListener('quantum_energy_mode_changed', syncRelax);
       window.removeEventListener('quantum_lab_subtab', handleSubTab);
     };
+  }, [uid]);
+
+  // Hydrate normalized workout_sessions & workout_sets from Supabase for cross-device continuity
+  const [remoteWorkouts, setRemoteWorkouts] = useState<AriseWorkoutSessionRecord[]>([]);
+  useEffect(() => {
+    let active = true;
+    void fetchWorkoutHistoryFromSupabase().then(rows => {
+      if (active && rows.length > 0) setRemoteWorkouts(rows);
+    });
+    return () => { active = false; };
   }, [uid]);
 
   const handleSaveAriseProfile = async (
@@ -511,8 +522,20 @@ export function TheLab() {
     ariseCustomPrograms?: AriseProgramTemplate[];
     ariseExcludedExercises?: string[];
     ariseStats?: { totalAriseWorkouts: number; totalVolumeKg: number };
+    ariseWorkoutHistory?: AriseWorkoutSessionRecord[];
   }) => {
     try {
+      if (Array.isArray(patch.ariseWorkoutHistory) && patch.ariseWorkoutHistory.length > 0) {
+        const prevList: AriseWorkoutSessionRecord[] = Array.isArray(state.settings?.ariseWorkoutHistory)
+          ? state.settings.ariseWorkoutHistory
+          : [];
+        const prevMap = new Map(prevList.map(s => [s.sessionId, JSON.stringify(s)]));
+        const changedSessions = patch.ariseWorkoutHistory.filter(
+          s => prevMap.get(s.sessionId) !== JSON.stringify(s)
+        );
+        const toSync = changedSessions.length > 0 ? changedSessions : [patch.ariseWorkoutHistory[0]];
+        toSync.forEach(sess => void syncWorkoutSessionToSupabase(sess));
+      }
       await updateProfile({
         settings: {
           ...(state.settings || {}),
@@ -541,7 +564,7 @@ export function TheLab() {
     persistLedgerToProfile(nextList);
     await addXp('Health', 'Hydration: +250ml Cup', 5);
     if (nextW >= metrics.waterGoalL) {
-      syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
+      syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health', 'hydration');
     }
     toast.success(`💧 +250ml logged (${nextW.toFixed(2)}L / ${metrics.waterGoalL}L)`);
   };
@@ -585,7 +608,7 @@ export function TheLab() {
       status: 'completed',
     });
 
-    syncHabitFromExternal(uid, /workout|arise|training|mobility|strength|exercise|quest/i, todayDateStr, 'Health');
+    syncHabitFromExternal(uid, /workout|arise|training|mobility|strength|exercise|quest/i, todayDateStr, 'Health', 'arise_workout');
     await incrementMatchingTargetMilestone('Health', /arise|workout|exercise|quest/i, 1, state.settings, updateProfile, undefined, uid);
     toast.success(`⚔️ ${questTitle} Cleared! +${xpAward} Body XP`, { duration: 4500 });
     audio.playSuccess();
@@ -660,7 +683,7 @@ export function TheLab() {
       const nextW = Number((bioStats.waterLiters + val).toFixed(1));
       updateSyncedBio({ waterLiters: nextW });
       if (nextW >= metrics.waterGoalL) {
-        syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
+        syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health', 'hydration');
       }
     } else if (mCategory === 'mass') {
       updateSyncedBio({ weightKg: val });
@@ -764,7 +787,7 @@ export function TheLab() {
     });
 
     if (nextWater >= metrics.waterGoalL) {
-      syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health');
+      syncHabitFromExternal(uid, /water|hydrat|fluid|drink/i, todayDateStr, 'Health', 'hydration');
     }
 
     if (xpToAward > 0) {
@@ -1020,6 +1043,7 @@ export function TheLab() {
       <div className="flex flex-wrap gap-2 bg-white/[0.02] border border-white/10 p-1.5 rounded-2xl w-fit">
         {[
           { id: 'quest' as const, label: '⚔️ Daily Quest' },
+          { id: 'history' as const, label: '📅 Workout History' },
           { id: 'nutrition' as const, label: '🍎 Nutrition & BMI' },
           { id: 'library' as const, label: '🏋️ Exercise Library' },
           { id: 'telemetry' as const, label: '🩺 Bio-Telemetry & Logs' },
@@ -1059,6 +1083,14 @@ export function TheLab() {
             .filter(e => e.category === 'mass' && Number(e.value) > 0)
             .map(e => ({ date: e.date, weightKg: Number(e.value) }))
             .reverse()}
+          savedWorkoutHistory={(() => {
+            const settingsHist: AriseWorkoutSessionRecord[] = Array.isArray(state.settings?.ariseWorkoutHistory) ? state.settings.ariseWorkoutHistory : [];
+            const byId = new Map<string, AriseWorkoutSessionRecord>();
+            [...settingsHist, ...remoteWorkouts].forEach(s => {
+              if (s?.sessionId && !byId.has(s.sessionId)) byId.set(s.sessionId, s);
+            });
+            return Array.from(byId.values()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          })()}
           onSyncAriseState={handleSyncAriseState}
           onSaveProfile={handleSaveAriseProfile}
           onCompleteQuest={handleCompleteAriseQuest}

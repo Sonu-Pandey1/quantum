@@ -200,7 +200,7 @@ export const AriseQuestPopup: React.FC<AriseQuestPopupProps> = ({
       xp_earned: xpAward,
       status: 'completed',
     });
-    syncHabitFromExternal(uid, /workout|arise|training|mobility|strength|exercise|quest/i, todayStr, 'Health');
+    syncHabitFromExternal(uid, /workout|arise|training|mobility|strength|exercise|quest/i, todayStr, 'Health', 'arise_workout');
     await incrementMatchingTargetMilestone('Health', /arise|workout|exercise|quest/i, 1, state.settings, updateProfile, undefined, uid);
     toast.success(`⚔️ ${dailyQuest.questTitle} Cleared! +${xpAward} Body XP`);
     onClose();

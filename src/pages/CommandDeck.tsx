@@ -30,7 +30,7 @@ import {
   readLocalActivityLogs,
   isAuthenticatedUid,
 } from '../lib/utils';
-import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
+import { syncHabitFromExternal, incrementMatchingTargetMilestone, type HabitLinkedSource } from '../lib/autoSync';
 import { getDailyViewedReelIds } from '../lib/motivationalVideos';
 
 // ─── TYPES ─────────────────────────────────────────────────────────────
@@ -50,6 +50,7 @@ export interface QuantumHabit {
   xpReward: number;
   anchorBlockId?: string;
   anchorBlockTitle?: string;
+  linkedSource?: HabitLinkedSource;
 }
 
 export interface BioMetrics {
@@ -592,7 +593,7 @@ function RadialRing({
 // ─── MAIN COMMAND DECK COMPONENT ───────────────────────────────────────
 export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const { state, loading: progressionLoading, addXp, updateProfile, refuelStreakShield, appendExecutionLog, evaluateDailyStreakQualification, claimTimetableTaskXp } = useProgression();
-  useEngagement();
+  const { stats: engagementStats } = useEngagement();
   const todayStr = useMemo(() => toDateStr(new Date()), []);
   const dailyThoughtsList = useMemo(() => loadSavedThoughts(state.settings?.customThoughts), [state.settings?.customThoughts]);
   const rawTodayThought = useMemo(() => getTodayThought(dailyThoughtsList), [dailyThoughtsList]);
@@ -2208,6 +2209,8 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         const awarded = h.xpReward;
         const earned = await addXp(h.pillar, `Habit: ${h.name}`, awarded);
         toast.success(`🔥 Protocol Checked! +${earned} ${h.pillar} XP`);
+      } else {
+        toast('✓ Checked! (Already credited today — 1 XP award per habit/day)', { icon: '🛡️' });
       }
 
       // Cross-sync Health habits back into Bio-Telemetry when checked directly
@@ -2585,6 +2588,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   const [mDays, setMDays] = useState<number>(6);
   const [mXp, setMXp] = useState<number>(35);
   const [mAnchorBlockId, setMAnchorBlockId] = useState<string>('');
+  const [mLinkedSource, setMLinkedSource] = useState<HabitLinkedSource | ''>('');
 
   const openNewHabitModal = () => {
     audio.playClick();
@@ -2598,6 +2602,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     setMDays(6);
     setMXp(35);
     setMAnchorBlockId('');
+    setMLinkedSource('');
     setHabitModalOpen(true);
   };
 
@@ -2613,6 +2618,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     setMDays(h.targetDaysPerWeek);
     setMXp(h.xpReward);
     setMAnchorBlockId(h.anchorBlockId || '');
+    setMLinkedSource(h.linkedSource || '');
     setHabitModalOpen(true);
   };
 
@@ -2637,6 +2643,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         xpReward: mXp,
         anchorBlockId: mAnchorBlockId || undefined,
         anchorBlockTitle: matchedTitle,
+        linkedSource: mLinkedSource || undefined,
       } : h));
       toast.success('Habit Protocol Updated');
     } else {
@@ -2653,6 +2660,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         xpReward: mXp,
         anchorBlockId: mAnchorBlockId || undefined,
         anchorBlockTitle: matchedTitle,
+        linkedSource: mLinkedSource || undefined,
       };
       setHabits(prev => [...prev, created]);
       toast.success('New Habit Protocol Initialized');
@@ -3098,13 +3106,163 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
       </div>
 
+      {/* ─── ROW 1.5: SENSEI 3-WIN DAILY STRIP (TRACK-ADAPTIVE OUTCOMES) ─── */}
+      {(() => {
+        const track = state.userTrack || 'developer';
+        const trackMeta = track === 'teacher'
+          ? {
+              skillTitle: '1 Concept Clarity Drill',
+              skillSub: 'Pedagogy & structured reasoning mastery',
+              commsTitle: '90s Classroom Hook / Lecture',
+              commsSub: 'Spoken rehearsal or 5-point outline',
+            }
+          : track === 'normal'
+            ? {
+                skillTitle: '1 Practical Reasoning Drill',
+                skillSub: 'Everyday decision & mental clarity check',
+                commsTitle: '90s Confidence PREP Drill',
+                commsSub: 'Practice clear delivery without filler words',
+              }
+            : {
+                skillTitle: '1 ABAP / Logic Validation Drill',
+                skillSub: 'Pass all rubric concepts without shortcuts',
+                commsTitle: '90s Functional Tester Handoff',
+                commsSub: 'Explain your fix clearly in PREP / STAR',
+              };
+
+        const skillDoneToday = habits.some(
+          h => (h.linkedSource === 'practice_solve' || h.pillar === 'Study') && (habitLogs[`${h.id}_${todayStr}`] || 0) >= getGoalForHabit(h)
+        ) || (Array.isArray(engagementStats?.recentActivity) && engagementStats.recentActivity.some((l) =>
+          getLocalDateString(new Date(l.timestamp)) === todayStr && l.pillar === 'Study' && Number(l.xp) > 0 && /Solved|Challenge|Protocol/i.test(String(l.type || ''))
+        ));
+
+        const commsHistoryArr: any[] = Array.isArray(state.settings?.commsHistory) ? state.settings.commsHistory : [];
+        const commsDoneToday = commsHistoryArr.some((c: any) => c?.date === todayStr);
+
+        const ariseDaily = state.settings?.ariseDailyState;
+        const ariseDoneToday = Boolean(ariseDaily?.date === todayStr && ariseDaily?.questClaimed);
+        const ariseSetsLogged = ariseDaily?.date === todayStr && ariseDaily?.setsDone
+          ? Object.values(ariseDaily.setsDone).reduce((acc: number, arr: any) => acc + (Array.isArray(arr) ? arr.filter(Boolean).length : 0), 0)
+          : 0;
+
+        const winsDoneCount = [skillDoneToday, commsDoneToday, ariseDoneToday].filter(Boolean).length;
+
+        return (
+          <div className="glass-panel p-4 sm:p-5 rounded-3xl border border-white/10 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-lg bg-primary/15 border border-primary/30 text-[10px] font-black uppercase text-primary">
+                  Today’s 3-Win Loop
+                </span>
+                <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-textMain">
+                  Real Skill · Clear Voice · Physical Work
+                </h3>
+              </div>
+              <span className="text-[11px] font-mono font-black text-emerald-400">
+                {winsDoneCount}/3 Real Wins Completed Today
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Win 1: Skill */}
+              <button
+                type="button"
+                onClick={() => { audio.playClick(); onNavigate?.('practice'); }}
+                className={`p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 ${
+                  skillDoneToday
+                    ? 'bg-emerald-500/10 border-emerald-500/35'
+                    : 'bg-black/30 border-white/10 hover:border-blue-400/50'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[10px] font-black uppercase text-blue-300 flex items-center gap-1.5">
+                    <span>1 · Skill Win</span>
+                    {skillDoneToday && <Check size={12} className="text-emerald-400" />}
+                  </div>
+                  <p className="text-xs font-bold text-white truncate mt-0.5">{trackMeta.skillTitle}</p>
+                  <p className="text-[10px] text-textMuted truncate">{trackMeta.skillSub}</p>
+                </div>
+                <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                  skillDoneToday ? 'bg-emerald-500/20 text-emerald-300' : 'bg-blue-500/20 text-blue-300'
+                }`}>
+                  {skillDoneToday ? 'Done' : 'Train →'}
+                </span>
+              </button>
+
+              {/* Win 2: Comms */}
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playClick();
+                  window.location.hash = 'dojo';
+                  onNavigate?.('practice');
+                }}
+                className={`p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 ${
+                  commsDoneToday
+                    ? 'bg-emerald-500/10 border-emerald-500/35'
+                    : 'bg-black/30 border-white/10 hover:border-cyan-400/50'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[10px] font-black uppercase text-cyan-300 flex items-center gap-1.5">
+                    <span>2 · Comms Win</span>
+                    {commsDoneToday && <Check size={12} className="text-emerald-400" />}
+                  </div>
+                  <p className="text-xs font-bold text-white truncate mt-0.5">{trackMeta.commsTitle}</p>
+                  <p className="text-[10px] text-textMuted truncate">{trackMeta.commsSub}</p>
+                </div>
+                <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                  commsDoneToday ? 'bg-emerald-500/20 text-emerald-300' : 'bg-cyan-500/20 text-cyan-300'
+                }`}>
+                  {commsDoneToday ? 'Saved' : 'Speak →'}
+                </span>
+              </button>
+
+              {/* Win 3: Body */}
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playClick();
+                  window.dispatchEvent(new CustomEvent('quantum_open_arise_popup', { detail: { triggerLabel: 'Daily Arise Quest' } }));
+                }}
+                className={`p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 ${
+                  ariseDoneToday
+                    ? 'bg-emerald-500/10 border-emerald-500/35'
+                    : 'bg-black/30 border-white/10 hover:border-emerald-400/50'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[10px] font-black uppercase text-emerald-300 flex items-center gap-1.5">
+                    <span>3 · Body Win</span>
+                    {ariseDoneToday && <Check size={12} className="text-emerald-400" />}
+                  </div>
+                  <p className="text-xs font-bold text-white truncate mt-0.5">Arise Compatible Workout</p>
+                  <p className="text-[10px] text-textMuted truncate">
+                    {ariseDoneToday
+                      ? 'Today’s sets & elapsed duration logged'
+                      : ariseSetsLogged > 0
+                        ? `${ariseSetsLogged} sets logged — finish in Arise`
+                        : 'Log real weights, reps & elapsed mins'}
+                  </p>
+                </div>
+                <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                  ariseDoneToday ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-500/20 text-emerald-300'
+                }`}>
+                  {ariseDoneToday ? 'Cleared' : 'Workout →'}
+                </span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ─── ROW 2: 7-DAY HABITPULSE MATRIX ─── */}
       <div className="glass-panel p-5 rounded-3xl border border-white/10 space-y-4">
         {/* Controls: Filter Tabs, Week Navigator & + New Habit */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Pillar Filters */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
-            {(['All', 'Study', 'Health', 'Finance', 'Mind'] as const).map(p => (
+            {(['All', 'Study', 'Health', 'Finance', 'Mind', 'Comms'] as const).map(p => (
               <button
                 key={p}
                 onClick={() => {
@@ -3644,6 +3802,20 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleProtocolTodo(todo.id);
+                        }}
+                        className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-lg border transition-all ${
+                          done
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                            : 'bg-primary/15 border-primary/30 text-primary hover:bg-primary/25'
+                        }`}
+                      >
+                        {done ? 'Undo' : 'Complete'}
+                      </button>
                       <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white/5 text-zinc-300">
                         +{xpAmt} XP
                       </span>
@@ -4372,6 +4544,26 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
               <div>
                 <label className="text-[10px] font-black uppercase text-textMuted block mb-1">
+                  🔗 Explicit Auto-Check Link (Replaces Title Guessing)
+                </label>
+                <select
+                  value={mLinkedSource}
+                  onChange={e => setMLinkedSource(e.target.value as any)}
+                  className="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-2 text-xs text-white outline-none focus:border-primary"
+                >
+                  <option value="">Smart Legacy Match (By Pillar/Keywords)</option>
+                  <option value="practice_solve">Skill &amp; Comms Drill Solve</option>
+                  <option value="comms_drill">Communication Dojo Rehearsal</option>
+                  <option value="arise_workout">Arise Body Workout Clear</option>
+                  <option value="vault_entry">Wealth Vault Ledger Entry</option>
+                  <option value="hydration">Hydration Daily Goal Met</option>
+                  <option value="sleep">Sleep Protocol Logged</option>
+                  <option value="manual">Manual Check Only (No Auto-Sync)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black uppercase text-textMuted block mb-1">
                   ⚓ Anchor to Timetable Block (Habit Stacking)
                 </label>
                 <select
@@ -4400,6 +4592,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
                     <option value="Health">Health</option>
                     <option value="Finance">Finance</option>
                     <option value="Mind">Mind</option>
+                    <option value="Comms">Comms</option>
                   </select>
                 </div>
 

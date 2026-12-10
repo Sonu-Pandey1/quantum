@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { clearSharedDefaultStorageKeys } from './lib/utils';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { CommandDeck } from './pages/CommandDeck';
@@ -148,7 +148,7 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
         {['videos', 'reels', 'thoughts'].includes(currentView) && (
           <div className="flex items-center gap-2 px-4 md:px-8 py-2.5 border-b border-white/10 bg-surface/30 overflow-x-auto no-scrollbar shrink-0">
             {[
-              { id: 'videos', label: '🎬 Reels Vault (-15 XP Guard)' },
+              { id: 'videos', label: '🎬 Reels Vault (Tiered Buffer)' },
               { id: 'thoughts', label: '💡 Daily Mindset Reflections' },
             ].map(tab => (
               <button
@@ -188,7 +188,6 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
         )}
 
         <React.Suspense fallback={<ViewLoader />}>
-          <AnimatePresence mode="wait">
           {currentView === 'dashboard' ? (
             <motion.div 
               key="dashboard"
@@ -333,16 +332,29 @@ function AppContent({ currentView, setCurrentView, isPortfolioMode, setIsPortfol
               <StrategicControl />
             </motion.div>
           )}
-          </AnimatePresence>
         </React.Suspense>
       </main>
     </div>
   );
 }
 
+function resolveHashView(): string {
+  if (typeof window === 'undefined') return 'dashboard';
+  const hash = window.location.hash.replace('#', '');
+  const validViews = ['dashboard', 'practice', 'control_room', 'analytics', 'engagement', 'vault', 'lab', 'strategic_control', 'ai_counsel', 'rank', 'thoughts', 'videos', 'reels', 'targets'];
+  if (hash === 'arise' || hash === 'workout' || hash === 'exercise' || hash === 'body' || hash === 'nutrition' || hash === 'diet' || hash === 'library' || hash === 'exercises') {
+    return 'lab';
+  }
+  if (hash === 'logic' || hash === 'dojo') return 'practice';
+  if (hash === 'reels') return 'videos';
+  if (hash === 'goals') return 'targets';
+  if (hash && validViews.includes(hash)) return hash;
+  return 'dashboard';
+}
+
 function AppContainer() {
   const { state, loading } = useProgression();
-  const [currentView, setCurrentView] = useState<string>('dashboard');
+  const [currentView, setCurrentView] = useState<string>(() => resolveHashView());
   const [isPortfolioMode, setIsPortfolioMode] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const { role } = state;
@@ -487,7 +499,9 @@ export function AppLegacy() {
   const [session, setSession] = useState<Session | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [supabaseConfigured, setSupabaseConfigured] = useState(true);
-  const [offlineGuest, setOfflineGuest] = useState(false);
+  const [offlineGuest, setOfflineGuest] = useState<boolean>(
+    () => typeof window !== 'undefined' && localStorage.getItem('quantum_guest_mode') === 'true'
+  );
   const loginRecordedRef = useRef(false);
 
   useEffect(() => {
@@ -516,20 +530,24 @@ export function AppLegacy() {
       setLoadingAuth(false);
     });
 
-    const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = client.auth.onAuthStateChange((event, session) => {
       if (session?.user) {
         const prevUid = localStorage.getItem('quantum_last_auth_uid');
         if (prevUid && prevUid !== session.user.id) {
           clearSharedDefaultStorageKeys();
         }
         localStorage.setItem('quantum_last_auth_uid', session.user.id);
+        localStorage.removeItem('quantum_guest_mode');
         setOfflineGuest(false);
         if (!loginRecordedRef.current) {
           recordLoginToday(session.user.id);
           loginRecordedRef.current = true;
         }
       } else {
-        clearSharedDefaultStorageKeys();
+        const isPersistedGuest = localStorage.getItem('quantum_guest_mode') === 'true';
+        if (event === 'SIGNED_OUT' && !isPersistedGuest) {
+          clearSharedDefaultStorageKeys();
+        }
         localStorage.removeItem('quantum_last_auth_uid');
         loginRecordedRef.current = false;
       }
@@ -566,7 +584,10 @@ export function AppLegacy() {
         </p>
         <div className="flex flex-col sm:flex-row gap-3 pt-2">
           <button
-            onClick={() => setOfflineGuest(true)}
+            onClick={() => {
+              localStorage.setItem('quantum_guest_mode', 'true');
+              setOfflineGuest(true);
+            }}
             className="px-6 py-2.5 rounded-xl bg-primary text-white font-black text-xs uppercase tracking-wider hover:scale-105 transition-all"
           >
             Enter in Offline Mode
@@ -581,7 +602,10 @@ export function AppLegacy() {
       <div className="relative min-h-screen">
         <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
           <button
-            onClick={() => setOfflineGuest(true)}
+            onClick={() => {
+              localStorage.setItem('quantum_guest_mode', 'true');
+              setOfflineGuest(true);
+            }}
             className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/20 text-white text-xs font-black uppercase tracking-wider hover:bg-white/20 transition-all"
           >
             Guest / Offline Mode →

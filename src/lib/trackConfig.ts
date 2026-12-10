@@ -1,4 +1,5 @@
 import type { Pillar } from '../hooks/useProgression';
+import type { HabitLinkedSource } from './autoSync';
 
 export type UserTrack = 'developer' | 'teacher' | 'normal';
 
@@ -65,6 +66,7 @@ export interface TrackHabitPreset {
   unit: string;
   targetDaysPerWeek: number;
   xpReward: number;
+  linkedSource?: HabitLinkedSource;
 }
 
 export interface TrackTimetableBlock {
@@ -133,6 +135,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'session',
         targetDaysPerWeek: 6,
         xpReward: 40,
+        linkedSource: 'practice_solve',
       },
       {
         id: 'h-2',
@@ -145,6 +148,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'session',
         targetDaysPerWeek: 6,
         xpReward: 40,
+        linkedSource: 'arise_workout',
       },
       {
         id: 'h-3',
@@ -157,6 +161,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'drill',
         targetDaysPerWeek: 5,
         xpReward: 35,
+        linkedSource: 'comms_drill',
       },
       {
         id: 'h-4',
@@ -169,6 +174,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'audit',
         targetDaysPerWeek: 6,
         xpReward: 30,
+        linkedSource: 'vault_entry',
       },
       {
         id: 'h-5',
@@ -259,6 +265,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'lesson',
         targetDaysPerWeek: 6,
         xpReward: 40,
+        linkedSource: 'practice_solve',
       },
       {
         id: 'h-2',
@@ -271,6 +278,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'session',
         targetDaysPerWeek: 6,
         xpReward: 40,
+        linkedSource: 'arise_workout',
       },
       {
         id: 'h-3',
@@ -283,6 +291,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'rehearsal',
         targetDaysPerWeek: 6,
         xpReward: 40,
+        linkedSource: 'comms_drill',
       },
       {
         id: 'h-4',
@@ -295,6 +304,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'check',
         targetDaysPerWeek: 6,
         xpReward: 30,
+        linkedSource: 'vault_entry',
       },
       {
         id: 'h-5',
@@ -385,6 +395,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'session',
         targetDaysPerWeek: 6,
         xpReward: 35,
+        linkedSource: 'practice_solve',
       },
       {
         id: 'h-2',
@@ -397,6 +408,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'workout',
         targetDaysPerWeek: 6,
         xpReward: 40,
+        linkedSource: 'arise_workout',
       },
       {
         id: 'h-3',
@@ -409,6 +421,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'drill',
         targetDaysPerWeek: 5,
         xpReward: 35,
+        linkedSource: 'comms_drill',
       },
       {
         id: 'h-4',
@@ -421,6 +434,7 @@ export const TRACK_CONFIGS: Record<UserTrack, TrackDefinition> = {
         unit: 'check',
         targetDaysPerWeek: 6,
         xpReward: 30,
+        linkedSource: 'vault_entry',
       },
       {
         id: 'h-5',

@@ -18,58 +18,46 @@ import { gradeAnswerWithAI, isApiKeyConfigured, generateAIQuestion, getDetailedS
 import type { AIGradeResult } from '../lib/aiService';
 import { cn } from '../lib/utils';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
+import { evaluatePracticeAnswerRubric } from '../lib/protocolRules';
 
 const LOCK_DAYS = 7; // 1 week lock after solve
 
-// Validator: Easy = length only, Medium = some effort, Hard = strict
 function validateAnswer(question: Question, input: string): { isValid: boolean; message: string } {
   const cleanInput = input.trim();
   const lower = cleanInput.toLowerCase();
 
-  // Minimum length gate for all difficulties
-  const minLen = question.difficulty === 'Easy' ? 5 : question.difficulty === 'Medium' ? 15 : 30;
-  if (cleanInput.length < minLen) {
-    return { isValid: false, message: `Answer too short. Minimum ${minLen} characters required.` };
-  }
-
-  // Easy questions: length check is sufficient — accept all
-  if (question.difficulty === 'Easy') {
-    return { isValid: true, message: 'Good work! Protocol accepted.' };
-  }
-
-  // Pattern questions (Medium/Hard): must show iteration + output concept
+  // Pattern questions: must show iteration + output concept
   if (question.category === 'Pattern') {
     const hasLoop = /for|while|loop|do|repeat|iterate/i.test(input);
     const hasOutput = /print|console|write|output|display|\*/i.test(input);
-    if (hasLoop && hasOutput) return { isValid: true, message: 'Pattern logic verified.' };
-    if (cleanInput.length >= 50) return { isValid: true, message: 'Detailed approach accepted.' };
-    return { isValid: false, message: 'Pattern solution should show iteration and output logic.' };
+    if (hasLoop && hasOutput && cleanInput.length >= 15) return { isValid: true, message: 'Pattern logic verified.' };
+    if (cleanInput.length >= 60 && hasLoop) return { isValid: true, message: 'Detailed approach accepted.' };
+    return { isValid: false, message: 'Pattern solution must show iteration and output logic.' };
   }
 
-  // HR questions: check for relevant professional terms OR sufficient length
+  // HR questions: check for relevant professional reasoning
   if (question.category === 'HR') {
     const professionalTerms = ['talk', 'discuss', 'private', 'manager', 'learn', 'feedback', 'team',
       'communication', 'resolve', 'understand', 'approach', 'professional', 'meeting', 'concern'];
     const hasTerms = professionalTerms.some(t => lower.includes(t));
-    if (hasTerms && cleanInput.length >= 20) return { isValid: true, message: 'Professional standard met.' };
-    if (cleanInput.length >= 60) return { isValid: true, message: 'Accepted.' };
-    return { isValid: false, message: 'Provide a professional response addressing the scenario.' };
+    if (hasTerms && cleanInput.length >= 25) return { isValid: true, message: 'Professional standard met.' };
+    if (cleanInput.length >= 70) return { isValid: true, message: 'Detailed response accepted.' };
+    return { isValid: false, message: 'Provide a clear professional response addressing the scenario.' };
   }
 
-  // Logic & ABAP: flexible matching
-  if (question.category === 'Logic' || question.category === 'ABAP') {
-    if (!question.correctAnswer) return { isValid: true, message: 'Accepted.' };
-    const target = question.correctAnswer.toLowerCase().trim();
-    const normInput = lower.replace(/[^a-z0-9]/g, '');
-    const normTarget = target.replace(/[^a-z0-9]/g, '');
-    if (normInput === normTarget) return { isValid: true, message: 'Perfect match!' };
-    if (lower.includes(target) || target.includes(lower)) return { isValid: true, message: 'Core logic identified.' };
-    // For Hard: strict; for Medium: generous
-    if (question.difficulty === 'Medium' && cleanInput.length >= 20) return { isValid: true, message: 'Approach accepted.' };
-    return { isValid: false, message: 'Logic does not match. Review the expected protocol.' };
-  }
-
-  return { isValid: true, message: 'Accepted.' };
+  // Rubric concept verification across ABAP, Logic, Pedagogy, Everyday, Daily, and Coding
+  const rubricResult = evaluatePracticeAnswerRubric(
+    {
+      id: question.id,
+      category: question.category,
+      difficulty: question.difficulty,
+      title: question.title,
+      logic: question.logic,
+      correctAnswer: question.correctAnswer,
+    },
+    cleanInput
+  );
+  return { isValid: rubricResult.isValid, message: rubricResult.message };
 }
 
 interface Submission {
@@ -314,47 +302,86 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
     setSandboxExecutionSuccess(null);
     audio.playClick();
 
-    const logs: string[] = [];
-    const customConsole = {
-      log: (...args: any[]) => {
-        logs.push(args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
-      },
-      error: (...args: any[]) => {
-        logs.push(`[ERROR] ${args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ')}`);
-      },
-      warn: (...args: any[]) => {
-        logs.push(`[WARN] ${args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ')}`);
-      }
-    };
+    // Execute user JS inside an isolated Web Worker with no DOM/localStorage/network access and a 1.5s deadline
+    const workerSource = `
+      "use strict";
+      self.fetch = undefined;
+      self.XMLHttpRequest = undefined;
+      self.WebSocket = undefined;
+      self.importScripts = undefined;
+      const logs = [];
+      const fmt = (a) => {
+        try { return typeof a === 'object' ? JSON.stringify(a) : String(a); }
+        catch { return String(a); }
+      };
+      const console = {
+        log: (...args) => logs.push(args.map(fmt).join(' ')),
+        error: (...args) => logs.push('[ERROR] ' + args.map(fmt).join(' ')),
+        warn: (...args) => logs.push('[WARN] ' + args.map(fmt).join(' ')),
+      };
+      self.onmessage = (ev) => {
+        try {
+          const fn = new Function('console', '"use strict";\\n' + ev.data);
+          fn(console);
+          self.postMessage({ ok: true, logs });
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : String(err);
+          if (!logs.some(l => l.includes(msg))) logs.push('[RUNTIME ERROR] ' + msg);
+          self.postMessage({ ok: false, error: msg, logs });
+        }
+      };
+    `;
 
     try {
-      // Setup a safe evaluation box
-      const sandboxFn = new Function('console', `
-        try {
-          ${code}
-        } catch(err) {
-          console.error(err.message || err);
-          throw err;
-        }
-      `);
+      const blob = new Blob([workerSource], { type: 'application/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+      const worker = new Worker(blobUrl);
 
-      sandboxFn(customConsole);
-      setSandboxExecutionSuccess(true);
-      setSandboxConsoleLogs(logs.length > 0 ? logs : ["Code executed successfully with 0 output logs."]);
-      import('react-hot-toast').then(({ default: toast }) => {
-        toast.success("Execution Completed Successfully.");
-      });
-      audio.playSuccess();
+      const timeoutId = window.setTimeout(() => {
+        worker.terminate();
+        URL.revokeObjectURL(blobUrl);
+        setSandboxExecutionSuccess(false);
+        setSandboxConsoleLogs(['[TIMEOUT ERROR] Execution exceeded 1500ms deadline and was terminated.']);
+        import('react-hot-toast').then(({ default: toast }) => {
+          toast.error('Execution Timed Out (1500ms limit)');
+        });
+      }, 1500);
+
+      worker.onmessage = (ev: MessageEvent) => {
+        window.clearTimeout(timeoutId);
+        worker.terminate();
+        URL.revokeObjectURL(blobUrl);
+        const { ok, error, logs } = ev.data || {};
+        const outLogs: string[] = Array.isArray(logs) ? logs : [];
+        if (ok) {
+          setSandboxExecutionSuccess(true);
+          setSandboxConsoleLogs(outLogs.length > 0 ? outLogs : ['Code executed cleanly in isolated worker with 0 logs.']);
+          import('react-hot-toast').then(({ default: toast }) => {
+            toast.success('Execution Completed Successfully.');
+          });
+          audio.playSuccess();
+        } else {
+          setSandboxExecutionSuccess(false);
+          setSandboxConsoleLogs(outLogs.length > 0 ? outLogs : [`[RUNTIME ERROR] ${error || 'Execution failed'}`]);
+          import('react-hot-toast').then(({ default: toast }) => {
+            toast.error(`Execution Failed: ${error || 'Runtime error'}`);
+          });
+        }
+      };
+
+      worker.onerror = (ev) => {
+        window.clearTimeout(timeoutId);
+        worker.terminate();
+        URL.revokeObjectURL(blobUrl);
+        setSandboxExecutionSuccess(false);
+        const msg = ev.message || 'Sandbox syntax/runtime error';
+        setSandboxConsoleLogs([`[SANDBOX ERROR] ${msg}`]);
+      };
+
+      worker.postMessage(code);
     } catch (err: any) {
       setSandboxExecutionSuccess(false);
-      const errorMsg = err.message || String(err);
-      if (!logs.some(l => l.includes(errorMsg))) {
-        logs.push(`[RUNTIME ERROR] ${errorMsg}`);
-      }
-      setSandboxConsoleLogs(logs);
-      import('react-hot-toast').then(({ default: toast }) => {
-        toast.error(`Execution Failed: ${errorMsg}`);
-      });
+      setSandboxConsoleLogs([`[SANDBOX ERROR] ${err?.message || String(err)}`]);
     }
   };
 
@@ -512,7 +539,7 @@ export function PracticeHub({ onBack }: { onBack: () => void }) {
 
     // Cross-sync solved Arena challenge -> Study Habits + TargetsHub Milestone
     const ownerUid = state.userId || state.displayName || 'operator';
-    syncHabitFromExternal(ownerUid, /study|coding|code|logic|algorithm|abap|system design|deep work|practice/i, getLocalDateString(), 'Study');
+    syncHabitFromExternal(ownerUid, /study|coding|code|logic|algorithm|abap|system design|deep work|practice/i, getLocalDateString(), 'Study', 'practice_solve');
     await incrementMatchingTargetMilestone('Study', /coding|logic|algorithm|problem|challenge/i, 1, state.settings, updateProfile);
 
     // Increment Daily AI Quest solves count and evaluate Syndicate Synergy Bonus

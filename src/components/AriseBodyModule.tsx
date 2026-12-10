@@ -22,6 +22,9 @@ import {
   type AriseProgramTemplate,
   type DietPreference,
   type MuscleGroup,
+  type AriseWorkoutSessionRecord,
+  type AriseWorkoutExerciseRecord,
+  recalculateWorkoutSessionTotals,
 } from '../lib/ariseData';
 
 export interface AriseSetLogEntry {
@@ -46,7 +49,7 @@ export interface AriseLastWeightEntry {
 }
 
 interface AriseBodyModuleProps {
-  subTab: 'quest' | 'nutrition' | 'library';
+  subTab: 'quest' | 'nutrition' | 'library' | 'history';
   uid: string;
   bodyLevel: number;
   streak: number;
@@ -61,6 +64,7 @@ interface AriseBodyModuleProps {
   savedAriseStats?: { totalAriseWorkouts?: number; totalVolumeKg?: number };
   savedBioWaterLiters?: number;
   savedWeightHistory?: { date: string; weightKg: number }[];
+  savedWorkoutHistory?: AriseWorkoutSessionRecord[];
   onSyncAriseState?: (patch: {
     ariseDailyState?: AriseDailyCloudState;
     ariseCompletedDates?: string[];
@@ -68,6 +72,7 @@ interface AriseBodyModuleProps {
     ariseCustomPrograms?: AriseProgramTemplate[];
     ariseExcludedExercises?: string[];
     ariseStats?: { totalAriseWorkouts: number; totalVolumeKg: number };
+    ariseWorkoutHistory?: AriseWorkoutSessionRecord[];
   }) => Promise<void> | void;
   onSaveProfile: (profile: AriseBodyProfile, excludedIds?: string[]) => Promise<void> | void;
   onCompleteQuest: (payload: {
@@ -118,6 +123,7 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
   savedAriseStats,
   savedBioWaterLiters = 0,
   savedWeightHistory = [],
+  savedWorkoutHistory = [],
   onSyncAriseState,
   onSaveProfile,
   onCompleteQuest,
@@ -273,21 +279,32 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
   const rankBadge = getTrainingRankBadge(bodyLevel);
 
   const [restSecondsLeft, setRestSecondsLeft] = useState<number>(0);
+  const [restEndAtMs, setRestEndAtMs] = useState<number | null>(null);
   const [restRunning, setRestRunning] = useState(false);
 
+  const startRestCountdown = (seconds: number) => {
+    const endAt = Date.now() + Math.max(1, seconds) * 1000;
+    setRestEndAtMs(endAt);
+    setRestSecondsLeft(Math.max(1, seconds));
+    setRestRunning(true);
+  };
+
   useEffect(() => {
-    if (!restRunning) return;
-    if (restSecondsLeft <= 0) {
-      setRestRunning(false);
-      audio.playSuccess();
-      toast('Rest complete — next set ready!', { icon: '⚡' });
-      return;
-    }
-    const id = window.setInterval(() => {
-      setRestSecondsLeft(s => Math.max(0, s - 1));
-    }, 1000);
+    if (!restRunning || !restEndAtMs) return;
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((restEndAtMs - Date.now()) / 1000));
+      setRestSecondsLeft(rem);
+      if (rem <= 0) {
+        setRestRunning(false);
+        setRestEndAtMs(null);
+        audio.playSuccess();
+        toast('Rest complete — next set ready!', { icon: '⚡' });
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [restRunning, restSecondsLeft]);
+  }, [restRunning, restEndAtMs]);
 
   const [draftInputs, setDraftInputs] = useState<Record<string, { weightKg: string; reps: string }>>({});
 
@@ -308,6 +325,9 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
   useEffect(() => {
     setExcludedIds(effectiveExcludedIds);
   }, [effectiveExcludedIds]);
+
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editDraftSession, setEditDraftSession] = useState<AriseWorkoutSessionRecord | null>(null);
 
   const totalSets = dailyQuest.exercises.reduce((sum, e) => sum + e.sets, 0);
   const completedSets = dailyQuest.exercises.reduce((sum, e) => {
@@ -346,16 +366,17 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
       if (w > 0 || r > 0) {
         nextLastWeights[exId] = { weightKg: Math.max(0, w), reps: Math.max(1, r), date: todayStr };
       }
-      setRestSecondsLeft(restSec);
-      setRestRunning(true);
+      startRestCountdown(restSec);
     }
 
     setLastWeights(nextLastWeights);
+    const prevStartedAt = (dailyState as any).startedAtMs;
     const nextDaily: AriseDailyCloudState = {
       ...dailyState,
+      ...(prevStartedAt ? {} : { startedAtMs: Date.now() }),
       setsDone: { ...dailyState.setsDone, [exId]: cur },
       setLogs: { ...dailyState.setLogs, [exId]: curLogs },
-    };
+    } as any;
     persistDailyState(nextDaily, { ariseLastWeights: nextLastWeights });
   };
 
@@ -370,23 +391,68 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
     }
     audio.playSuccess();
     const completionRatio = completedSets / Math.max(1, totalSets);
+    const isFullClear = completedSets >= totalSets;
     const xpAward = Math.round(dailyQuest.baseXp * Math.max(0.5, completionRatio));
+
+    // Track real elapsed minutes since first set was logged (fallback conservative estimate if same-minute test)
+    const startedMs = Number((dailyState as any).startedAtMs || 0);
+    const actualElapsedMins = startedMs > 0
+      ? Math.max(1, Math.min(180, Math.round((Date.now() - startedMs) / 60000)))
+      : Math.max(5, Math.round((completedSets / Math.max(1, totalSets)) * dailyQuest.estimatedMinutes));
 
     const prevTotalWorkouts = Number(savedAriseStats?.totalAriseWorkouts || 0);
     const prevTotalVolume = Number(savedAriseStats?.totalVolumeKg || 0);
     const updatedCompletedDates = Array.from(new Set([...savedCompletedDates, todayStr])).slice(-90);
-
-    persistDailyState({ ...dailyState, questClaimed: true }, {
-      ariseCompletedDates: updatedCompletedDates,
-      ariseStats: {
-        totalAriseWorkouts: prevTotalWorkouts + 1,
-        totalVolumeKg: prevTotalVolume + sessionVolumeKg,
-      },
+    const endedAtMs = Date.now();
+    const exerciseRecords: AriseWorkoutExerciseRecord[] = dailyQuest.exercises.map(ex => {
+      const doneArr = dailyState.setsDone[ex.id] || [];
+      const logArr = dailyState.setLogs[ex.id] || [];
+      const fallbackKg = lastWeights[ex.id]?.weightKg ?? 0;
+      return {
+        exerciseId: ex.id,
+        name: ex.name,
+        muscleGroup: ex.muscleGroup,
+        sets: Array.from({ length: ex.sets }).map((_, idx) => ({
+          setIndex: idx + 1,
+          weightKg: Number(logArr[idx]?.weightKg ?? fallbackKg) || 0,
+          reps: Number(logArr[idx]?.reps ?? ex.repsPerSet) || ex.repsPerSet,
+          completed: !!doneArr[idx],
+        })),
+      };
     });
+    const normalizedSession = recalculateWorkoutSessionTotals({
+      sessionId: `ws-${endedAtMs}-${Math.random().toString(36).slice(2, 6)}`,
+      date: todayStr,
+      questTitle: isFullClear ? dailyQuest.questTitle : `${dailyQuest.questTitle} (${completedSets}/${totalSets} Sets)`,
+      programId: activeProgram?.id,
+      equipmentMode: profile.equipment,
+      startedAtMs: startedMs || endedAtMs - actualElapsedMins * 60000,
+      endedAtMs,
+      durationMins: actualElapsedMins,
+      setsCompleted: completedSets,
+      totalSets,
+      totalVolumeKg: sessionVolumeKg,
+      xpAward,
+      isPartial: !isFullClear,
+      exercises: exerciseRecords,
+    });
+    const nextWorkoutHistory = [normalizedSession, ...(Array.isArray(savedWorkoutHistory) ? savedWorkoutHistory : [])].slice(0, 60);
+
+    persistDailyState(
+      { ...dailyState, questClaimed: true, claimedXp: xpAward, claimedDurationMins: actualElapsedMins } as any,
+      {
+        ariseCompletedDates: updatedCompletedDates,
+        ariseWorkoutHistory: nextWorkoutHistory,
+        ariseStats: {
+          totalAriseWorkouts: prevTotalWorkouts + 1,
+          totalVolumeKg: prevTotalVolume + normalizedSession.totalVolumeKg,
+        },
+      }
+    );
 
     await onCompleteQuest({
-      questTitle: dailyQuest.questTitle,
-      durationMins: dailyQuest.estimatedMinutes,
+      questTitle: isFullClear ? dailyQuest.questTitle : `${dailyQuest.questTitle} (${completedSets}/${totalSets} Sets)`,
+      durationMins: actualElapsedMins,
       setsCompleted: completedSets,
       totalSets,
       totalVolumeKg: sessionVolumeKg,
@@ -798,11 +864,19 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
                 >
                   {dailyState.questClaimed ? (
                     <>
-                      <ShieldCheck size={16} /> Quest Clear Claimed (+{dailyQuest.baseXp} XP Pool)
+                      <ShieldCheck size={16} />{' '}
+                      {(dailyState as any).claimedXp
+                        ? `Workout Claimed (+${(dailyState as any).claimedXp} Body XP)`
+                        : `Quest Claimed (${completedSets}/${totalSets} sets)`}
                     </>
                   ) : (
                     <>
-                      <Trophy size={16} /> Complete Arise Quest (+{dailyQuest.baseXp} Body XP)
+                      <Trophy size={16} />{' '}
+                      {completedSets >= totalSets
+                        ? `Complete Full Arise Quest (+${dailyQuest.baseXp} Body XP)`
+                        : completedSets >= Math.ceil(totalSets * 0.5)
+                          ? `Claim Partial Workout (${completedSets}/${totalSets} sets · +${Math.round(dailyQuest.baseXp * Math.max(0.5, completedSets / Math.max(1, totalSets)))} XP)`
+                          : `Complete Arise Quest (${completedSets}/${totalSets} sets · min 50%)`}
                     </>
                   )}
                 </button>
@@ -826,10 +900,7 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
                   {[30, 60, 90].map(sec => (
                     <button
                       key={sec}
-                      onClick={() => {
-                        setRestSecondsLeft(sec);
-                        setRestRunning(true);
-                      }}
+                      onClick={() => startRestCountdown(sec)}
                       className="py-2 rounded-xl bg-white/5 hover:bg-purple-500/20 border border-white/10 text-xs font-black text-textMain"
                     >
                       {sec}s
@@ -1045,6 +1116,186 @@ export const AriseBodyModule: React.FC<AriseBodyModuleProps> = ({
               Adjust Body Targets
             </button>
           </div>
+        </div>
+      )}
+
+      {/* ─── SUB-TAB 2B: NORMALIZED WORKOUT SESSION HISTORY & SET EDITOR ─── */}
+      {subTab === 'history' && (
+        <div className="glass-panel p-6 border border-white/10 rounded-3xl space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-lg font-black text-textMain flex items-center gap-2">
+                <Calendar size={18} className="text-sky-400" /> Workout Session History ({savedWorkoutHistory.length})
+              </h3>
+              <p className="text-xs text-textMuted">
+                Inspect previous exercises, actual loads, elapsed duration, and edit past set weights or reps.
+              </p>
+            </div>
+          </div>
+
+          {savedWorkoutHistory.length === 0 ? (
+            <div className="p-8 text-center rounded-2xl border border-dashed border-white/10 bg-black/25 text-xs text-textMuted">
+              No completed Arise workout sessions logged yet. Finish a workout in Daily Quest to record your first session!
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {savedWorkoutHistory.map(session => {
+                const isEditing = editingSessionId === session.sessionId && editDraftSession;
+                const activeSession = isEditing ? editDraftSession! : session;
+                return (
+                  <div key={session.sessionId} className="p-4 rounded-2xl bg-black/35 border border-white/10 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="text-sm font-black text-textMain">{activeSession.questTitle}</h4>
+                          <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                            activeSession.isPartial
+                              ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          }`}>
+                            {activeSession.isPartial ? 'Partial Clear' : 'Full Clear'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-textMuted font-mono mt-0.5">
+                          {activeSession.date} · {activeSession.durationMins}m · {activeSession.setsCompleted}/{activeSession.totalSets} sets · {activeSession.totalVolumeKg.toLocaleString()} kg · +{activeSession.xpAward} XP
+                        </p>
+                      </div>
+
+                      {!isEditing ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            audio.playClick();
+                            setEditingSessionId(session.sessionId);
+                            setEditDraftSession(JSON.parse(JSON.stringify(session)));
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-[10px] font-black uppercase text-sky-300"
+                        >
+                          Edit Sets
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSessionId(null);
+                              setEditDraftSession(null);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white/5 text-[10px] font-bold uppercase text-textMuted"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!editDraftSession) return;
+                              const recalculated = recalculateWorkoutSessionTotals(editDraftSession);
+                              const updatedHistory = savedWorkoutHistory.map(s =>
+                                s.sessionId === recalculated.sessionId ? recalculated : s
+                              );
+                              const totalVol = updatedHistory.reduce((sum, s) => sum + (Number(s.totalVolumeKg) || 0), 0);
+                              const updatedLast = { ...lastWeights };
+                              recalculated.exercises.forEach(ex => {
+                                const doneSets = ex.sets.filter(st => st.completed);
+                                const best = doneSets[doneSets.length - 1];
+                                if (best) {
+                                  updatedLast[ex.exerciseId] = {
+                                    weightKg: best.weightKg,
+                                    reps: best.reps,
+                                    date: recalculated.date,
+                                  };
+                                }
+                              });
+                              setLastWeights(updatedLast);
+                              onSyncAriseState?.({
+                                ariseWorkoutHistory: updatedHistory,
+                                ariseLastWeights: updatedLast,
+                                ariseStats: {
+                                  totalAriseWorkouts: Number(savedAriseStats?.totalAriseWorkouts || updatedHistory.length),
+                                  totalVolumeKg: totalVol,
+                                },
+                              });
+                              setEditingSessionId(null);
+                              setEditDraftSession(null);
+                              toast.success('Workout session updated & volume recalculated!');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-500 text-black text-[10px] font-black uppercase"
+                          >
+                            Save Changes
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {activeSession.exercises.map((ex, exIdx) => (
+                        <div key={`${session.sessionId}-${ex.exerciseId}`} className="p-3 rounded-xl bg-white/[0.02] border border-white/5 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-textMain">{ex.name}</span>
+                            <span className="text-[9px] font-black uppercase text-sky-300">{ex.muscleGroup}</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {ex.sets.map((st, sIdx) => isEditing ? (
+                              <div key={sIdx} className="flex items-center gap-1 bg-black/50 border border-white/10 rounded-lg px-2 py-1 text-[10px]">
+                                <span className="text-textMuted">S{st.setIndex}:</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.5"
+                                  value={st.weightKg}
+                                  onChange={e => {
+                                    const nextKg = Math.max(0, Number(e.target.value) || 0);
+                                    setEditDraftSession(prev => {
+                                      if (!prev) return prev;
+                                      const nextEx = prev.exercises.map((item, i) => i !== exIdx ? item : {
+                                        ...item,
+                                        sets: item.sets.map((setRow, j) => j !== sIdx ? setRow : { ...setRow, weightKg: nextKg, completed: true }),
+                                      });
+                                      return { ...prev, exercises: nextEx };
+                                    });
+                                  }}
+                                  className="w-12 bg-black/60 border border-white/15 rounded px-1 text-center text-white"
+                                />
+                                <span>kg×</span>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={st.reps}
+                                  onChange={e => {
+                                    const nextReps = Math.max(1, Number(e.target.value) || 1);
+                                    setEditDraftSession(prev => {
+                                      if (!prev) return prev;
+                                      const nextEx = prev.exercises.map((item, i) => i !== exIdx ? item : {
+                                        ...item,
+                                        sets: item.sets.map((setRow, j) => j !== sIdx ? setRow : { ...setRow, reps: nextReps, completed: true }),
+                                      });
+                                      return { ...prev, exercises: nextEx };
+                                    });
+                                  }}
+                                  className="w-10 bg-black/60 border border-white/15 rounded px-1 text-center text-white"
+                                />
+                              </div>
+                            ) : (
+                              <span
+                                key={sIdx}
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                                  st.completed
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                    : 'bg-white/5 border-white/10 text-textMuted opacity-60'
+                                }`}
+                              >
+                                S{st.setIndex}: {st.weightKg}kg×{st.reps}{st.completed ? ' ✓' : ' (skip)'}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

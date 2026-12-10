@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Mic, MicOff, Play, Pause, RotateCcw, Sparkles, CheckCircle2,
-  Presentation, MessageSquare, Clock, Volume2, Award
+  Presentation, MessageSquare, Clock, Volume2, Award, Copy, FileText, X
 } from 'lucide-react';
 import { useProgression } from '../hooks/useProgression';
 import { getTrackConfig, type TrackCommsScenario } from '../lib/trackConfig';
@@ -9,6 +9,7 @@ import { audio } from '../lib/audio';
 import { getLocalDateString } from '../lib/utils';
 import { syncHabitFromExternal } from '../lib/autoSync';
 import { callGemini, isApiKeyConfigured } from '../lib/aiService';
+import { computeCommsMetrics, computeDraftFingerprint } from '../lib/protocolRules';
 import toast from 'react-hot-toast';
 
 export interface CommsRehearsalEntry {
@@ -16,11 +17,21 @@ export interface CommsRehearsalEntry {
   date: string;
   title: string;
   framework: string;
-  wpm: number;
+  mode?: 'spoken' | 'typed' | 'outline';
+  wpm: number | null;
   fillerCount: number;
   wordCount: number;
   durationSec: number;
   transcript: string;
+  attemptFingerprint?: string;
+  isRevision?: boolean;
+  outlineData?: {
+    hook: string;
+    point1: string;
+    point2: string;
+    point3: string;
+    closingAction: string;
+  };
 }
 
 const FILLER_WORDS = ['um', 'uh', 'like', 'basically', 'you know', 'actually', 'sort of', 'literally'];
@@ -66,6 +77,9 @@ export function CommsDojo() {
   });
 
   const [submitting, setSubmitting] = useState(false);
+  const [speechLang, setSpeechLang] = useState<'en-US' | 'en-IN' | 'en-GB'>('en-IN');
+  const [usedMicThisDraft, setUsedMicThisDraft] = useState(false);
+  const [viewingEntry, setViewingEntry] = useState<CommsRehearsalEntry | null>(null);
 
   useEffect(() => {
     setDurationTarget(selectedScenario.durationSec || 90);
@@ -103,7 +117,7 @@ export function CommsDojo() {
       const rec = new SpeechRec();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = 'en-US';
+      rec.lang = speechLang;
       rec.onresult = (event: any) => {
         let full = '';
         for (let i = 0; i < event.results.length; i++) {
@@ -111,11 +125,17 @@ export function CommsDojo() {
         }
         setTranscript(full.trim());
       };
-      rec.onerror = () => setMicActive(false);
+      rec.onerror = (ev: any) => {
+        setMicActive(false);
+        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          toast.error('Microphone permission denied — allow mic access in browser settings or type your draft below.');
+        }
+      };
       rec.onend = () => setMicActive(false);
       rec.start();
       recognitionRef.current = rec;
       setMicActive(true);
+      setUsedMicThisDraft(true);
       if (!isRunning) setIsRunning(true);
     } catch {
       toast.error('Could not start microphone.');
@@ -124,25 +144,9 @@ export function CommsDojo() {
 
   useEffect(() => () => stopMic(), []);
 
-  // Real metrics computed strictly from typed/spoken words & elapsed seconds
+  // Real metrics computed strictly from typed/spoken words & actual elapsed seconds
   const speechMetrics = useMemo(() => {
-    const clean = transcript.trim();
-    const words = clean ? clean.split(/\s+/).filter(Boolean) : [];
-    const wordCount = words.length;
-    const lower = clean.toLowerCase();
-    let fillerCount = 0;
-    const foundFillers: string[] = [];
-    FILLER_WORDS.forEach(fw => {
-      const regex = new RegExp(`\\b${fw}\\b`, 'gi');
-      const matches = lower.match(regex);
-      if (matches && matches.length > 0) {
-        fillerCount += matches.length;
-        foundFillers.push(`${fw} (${matches.length})`);
-      }
-    });
-    const mins = Math.max(elapsedSec / 60, 0.25);
-    const wpm = wordCount > 0 ? Math.round(wordCount / mins) : 0;
-    return { wordCount, fillerCount, foundFillers, wpm };
+    return computeCommsMetrics(transcript, elapsedSec, FILLER_WORDS);
   }, [transcript, elapsedSec]);
 
   const handleRewriteWithAI = async () => {
@@ -198,33 +202,68 @@ export function CommsDojo() {
     const wordsOk = speechMetrics.wordCount >= 12;
     const timeOk = elapsedSec >= 20;
     if (!wordsOk && !timeOk) {
-      toast.error('Speak/time at least 20 seconds OR enter ~15+ spoken words/notes first.');
+      toast.error('Speak/time at least 20 seconds OR enter 12+ words first.');
       return;
     }
+
+    const entryMode: 'spoken' | 'typed' = (elapsedSec > 0 || usedMicThisDraft) ? 'spoken' : 'typed';
+    const fingerprint = computeDraftFingerprint(selectedScenario.id, transcript, entryMode);
+    const exactDuplicate = historyList.some(
+      (item) => item.attemptFingerprint === fingerprint ||
+        (item.date === todayStr && item.title === selectedScenario.title && item.transcript.trim().toLowerCase() === transcript.trim().slice(0, 500).toLowerCase())
+    );
+    if (exactDuplicate) {
+      toast.error('Duplicate unchanged draft detected — revise your points or start a timed rehearsal to log a new version.');
+      return;
+    }
+
+    const isRevisionToday = historyList.some(
+      (item) => item.date === todayStr && item.title === selectedScenario.title && (item.mode || 'typed') === entryMode
+    );
+
     setSubmitting(true);
     stopMic();
     setIsRunning(false);
     try {
-      const ratio = Math.min(1, Math.max(0.4, elapsedSec / Math.max(30, durationTarget)));
-      const xpAward = Math.max(15, Math.round(40 * ratio));
+      let xpAward = 0;
+      if (entryMode === 'spoken') {
+        const ratio = Math.min(1, Math.max(0.4, elapsedSec / Math.max(30, durationTarget)));
+        const base = Math.max(15, Math.round(40 * ratio));
+        xpAward = isRevisionToday ? Math.max(5, Math.round(base * 0.35)) : base;
+      } else {
+        // Typed drafts are first-class practice, distinct from live spoken rehearsals
+        xpAward = isRevisionToday ? 4 : 12;
+      }
+
+      const attemptId = `comms-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       await persistRehearsal({
-        id: `comms-${Date.now()}`,
+        id: attemptId,
         date: todayStr,
         title: selectedScenario.title,
         framework: selectedScenario.framework,
-        wpm: speechMetrics.wpm,
+        mode: entryMode,
+        wpm: entryMode === 'spoken' ? speechMetrics.wpm : null,
         fillerCount: speechMetrics.fillerCount,
         wordCount: speechMetrics.wordCount,
         durationSec: elapsedSec,
         transcript: transcript.trim().slice(0, 500),
+        attemptFingerprint: fingerprint,
+        isRevision: isRevisionToday,
       });
-      await addXp('Comms', `Speaking Drill (${selectedScenario.framework}): ${selectedScenario.title}`, xpAward);
-      syncHabitFromExternal(uid, /comm|pitch|speak|voice|lecture|present|standup/i, todayStr, 'Comms');
-      toast.success(`🎙️ Drill Logged! +${xpAward} Comms XP (${speechMetrics.wordCount} words · ${elapsedSec}s)`);
+      await addXp(
+        'Comms',
+        `${entryMode === 'spoken' ? 'Speaking' : 'Typed'} ${isRevisionToday ? 'Revision' : 'Drill'} (${selectedScenario.framework}): ${selectedScenario.title}`,
+        xpAward
+      );
+      syncHabitFromExternal(uid, /comm|pitch|speak|voice|lecture|present|standup/i, todayStr, 'Comms', 'comms_drill');
+      toast.success(
+        `🎙️ ${entryMode === 'spoken' ? 'Spoken Rehearsal' : 'Typed Draft'}${isRevisionToday ? ' Revision' : ''} Logged! +${xpAward} Comms XP (${speechMetrics.wordCount} words · ${elapsedSec}s)`
+      );
       audio.playSuccess();
       setTranscript('');
       setAiRewrite('');
       setElapsedSec(0);
+      setUsedMicThisDraft(false);
     } finally {
       setSubmitting(false);
     }
@@ -236,23 +275,47 @@ export function CommsDojo() {
       toast.error('Fill in your Opening Hook, Key Point 1, and Action Close before claiming.');
       return;
     }
+
+    const fullFormatted = [
+      `Hook: ${outline.hook.trim()}`,
+      `Point 1: ${outline.point1.trim()}`,
+      outline.point2.trim() ? `Point 2: ${outline.point2.trim()}` : '',
+      outline.point3.trim() ? `Point 3: ${outline.point3.trim()}` : '',
+      `Action Close: ${outline.closingAction.trim()}`,
+    ].filter(Boolean).join('\n');
+    const fingerprint = computeDraftFingerprint('presentation-outline', fullFormatted, 'outline');
+    if (historyList.some(item => item.attemptFingerprint === fingerprint)) {
+      toast.error('This exact presentation outline is already saved!');
+      return;
+    }
+    const isRevisionToday = historyList.some(item => item.date === todayStr && item.mode === 'outline');
+
     setSubmitting(true);
     try {
-      const xpAward = 45;
-      const summary = `${outline.hook.trim()} -> ${outline.point1.trim()}`;
+      const xpAward = isRevisionToday ? 15 : 45;
       await persistRehearsal({
-        id: `keynote-${Date.now()}`,
+        id: `keynote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         date: todayStr,
-        title: `Keynote: ${outline.hook.trim().slice(0, 40)}`,
+        title: `Keynote: ${outline.hook.trim().slice(0, 48)}`,
         framework: 'Presentation',
-        wpm: 0,
+        mode: 'outline',
+        wpm: null,
         fillerCount: 0,
-        wordCount: summary.split(/\s+/).length,
+        wordCount: fullFormatted.split(/\s+/).filter(Boolean).length,
         durationSec: 0,
-        transcript: summary.slice(0, 500),
+        transcript: fullFormatted.slice(0, 1200),
+        attemptFingerprint: fingerprint,
+        isRevision: isRevisionToday,
+        outlineData: {
+          hook: outline.hook.trim(),
+          point1: outline.point1.trim(),
+          point2: outline.point2.trim(),
+          point3: outline.point3.trim(),
+          closingAction: outline.closingAction.trim(),
+        },
       });
       await addXp('Comms', `Presentation Outline: ${outline.hook.trim().slice(0, 40)}`, xpAward);
-      syncHabitFromExternal(uid, /comm|pitch|speak|voice|lecture|present|standup/i, todayStr, 'Comms');
+      syncHabitFromExternal(uid, /comm|pitch|speak|voice|lecture|present|standup/i, todayStr, 'Comms', 'comms_drill');
       toast.success(`🎯 Keynote Structure Logged! +${xpAward} Comms XP`);
       audio.playSuccess();
       setOutline({ hook: '', point1: '', point2: '', point3: '', closingAction: '' });
@@ -393,11 +456,21 @@ export function CommsDojo() {
               </button>
               <button
                 type="button"
-                onClick={() => { stopMic(); setIsRunning(false); setElapsedSec(0); setTranscript(''); }}
+                onClick={() => { stopMic(); setIsRunning(false); setElapsedSec(0); setTranscript(''); setUsedMicThisDraft(false); }}
                 className="px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-textMuted hover:text-white text-xs font-bold flex items-center gap-1"
               >
                 <RotateCcw size={14} /> Reset
               </button>
+              <select
+                value={speechLang}
+                onChange={e => setSpeechLang(e.target.value as any)}
+                className="px-2.5 py-2.5 rounded-xl bg-black/40 border border-white/10 text-[11px] font-bold text-textMain outline-none"
+                title="Voice recognition language"
+              >
+                <option value="en-IN">en-IN</option>
+                <option value="en-US">en-US</option>
+                <option value="en-GB">en-GB</option>
+              </select>
             </div>
 
             {/* Transcript / Spoken Draft Box */}
@@ -422,7 +495,9 @@ export function CommsDojo() {
               </div>
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10">
                 <div className="text-[10px] font-black uppercase text-textMuted">Pace (Target 120-150)</div>
-                <div className="text-lg font-black font-mono text-cyan-300">{speechMetrics.wpm} WPM</div>
+                <div className="text-lg font-black font-mono text-cyan-300">
+                  {speechMetrics.isTimed && speechMetrics.wpm !== null ? `${speechMetrics.wpm} WPM` : 'Untimed Draft'}
+                </div>
               </div>
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10">
                 <div className="text-[10px] font-black uppercase text-textMuted">Filler Words</div>
@@ -560,22 +635,103 @@ export function CommsDojo() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {historyList.slice(0, 6).map(item => (
-              <div key={item.id} className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-black uppercase">
-                  <span className="text-cyan-300">{item.framework}</span>
-                  <span className="text-textMuted">{item.date}</span>
+              <div key={item.id} className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-1.5 flex flex-col justify-between">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-black uppercase">
+                    <span className="text-cyan-300">
+                      {item.framework} · {item.mode === 'outline' ? 'Blueprint' : item.mode === 'spoken' ? 'Spoken' : 'Typed'}
+                      {item.isRevision ? ' (Rev)' : ''}
+                    </span>
+                    <span className="text-textMuted">{item.date}</span>
+                  </div>
+                  <p className="text-xs font-bold text-textMain truncate">{item.title}</p>
+                  <div className="flex items-center gap-3 text-[10px] font-mono text-textMuted">
+                    {item.wpm !== null && item.wpm > 0 && item.durationSec > 0 && <span>{item.wpm} WPM</span>}
+                    {item.durationSec > 0 && <span>{item.durationSec}s</span>}
+                    <span>{item.wordCount} words</span>
+                    {item.mode !== 'outline' && <span>{item.fillerCount} fillers</span>}
+                  </div>
+                  {item.transcript && (
+                    <p className="text-[11px] text-textMuted line-clamp-2 italic">"{item.transcript}"</p>
+                  )}
                 </div>
-                <p className="text-xs font-bold text-textMain truncate">{item.title}</p>
-                <div className="flex items-center gap-3 text-[10px] font-mono text-textMuted">
-                  {item.wpm > 0 && <span>{item.wpm} WPM</span>}
-                  <span>{item.wordCount} words</span>
-                  <span>{item.fillerCount} fillers</span>
+                <div className="pt-2 border-t border-white/5 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      audio.playClick();
+                      setViewingEntry(item);
+                    }}
+                    className="text-[10px] font-black uppercase text-cyan-300 hover:text-cyan-200 flex items-center gap-1"
+                  >
+                    <FileText size={11} /> Open / Export
+                  </button>
                 </div>
-                {item.transcript && (
-                  <p className="text-[11px] text-textMuted line-clamp-2 italic">"{item.transcript}"</p>
-                )}
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Full Rehearsal / Keynote Outline Viewer & Export Modal */}
+      {viewingEntry && (
+        <div className="fixed inset-0 z-[220] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setViewingEntry(null)}>
+          <div className="bg-[#12141e] border border-white/20 rounded-3xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto space-y-4 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <p className="text-[10px] font-black uppercase text-cyan-300">{viewingEntry.framework} · {viewingEntry.date}</p>
+                <h4 className="text-sm font-black text-white">{viewingEntry.title}</h4>
+              </div>
+              <button type="button" onClick={() => setViewingEntry(null)} className="text-textMuted hover:text-white">
+                <X size={16} />
+              </button>
+            </div>
+            {viewingEntry.outlineData ? (
+              <div className="space-y-2.5 text-xs text-textMain">
+                <div className="p-3 rounded-xl bg-black/40 border border-white/10"><strong className="text-cyan-300">Hook:</strong> {viewingEntry.outlineData.hook}</div>
+                <div className="p-3 rounded-xl bg-black/40 border border-white/10"><strong className="text-cyan-300">Key Point 1:</strong> {viewingEntry.outlineData.point1}</div>
+                {viewingEntry.outlineData.point2 && <div className="p-3 rounded-xl bg-black/40 border border-white/10"><strong className="text-cyan-300">Key Point 2:</strong> {viewingEntry.outlineData.point2}</div>}
+                {viewingEntry.outlineData.point3 && <div className="p-3 rounded-xl bg-black/40 border border-white/10"><strong className="text-cyan-300">Key Point 3:</strong> {viewingEntry.outlineData.point3}</div>}
+                <div className="p-3 rounded-xl bg-black/40 border border-emerald-500/20"><strong className="text-emerald-300">Action Close:</strong> {viewingEntry.outlineData.closingAction}</div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-black/40 border border-white/10 text-xs text-textMain whitespace-pre-wrap">
+                {viewingEntry.transcript}
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              {viewingEntry.outlineData && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOutline(viewingEntry.outlineData!);
+                    setDojoMode('presentation');
+                    setViewingEntry(null);
+                    toast.success('Loaded into Presentation Outliner for revision!');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black uppercase text-white"
+                >
+                  Load into Editor
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const md = viewingEntry.outlineData
+                    ? `# ${viewingEntry.title}\n\n- **Hook:** ${viewingEntry.outlineData.hook}\n- **Point 1:** ${viewingEntry.outlineData.point1}\n- **Point 2:** ${viewingEntry.outlineData.point2 || '-'}\n- **Point 3:** ${viewingEntry.outlineData.point3 || '-'}\n- **Action Close:** ${viewingEntry.outlineData.closingAction}`
+                    : `# ${viewingEntry.title}\n\n${viewingEntry.transcript}`;
+                  try {
+                    await navigator.clipboard.writeText(md);
+                    toast.success('Copied Markdown to clipboard!');
+                  } catch {
+                    toast.error('Clipboard permission unavailable');
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-cyan-500 text-black text-xs font-black uppercase flex items-center gap-1.5"
+              >
+                <Copy size={13} /> Copy Markdown
+              </button>
+            </div>
           </div>
         </div>
       )}

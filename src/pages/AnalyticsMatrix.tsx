@@ -3,8 +3,9 @@ import { motion } from 'framer-motion';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area, CartesianGrid } from 'recharts';
 import { Target, Activity, Flame, ShieldAlert, Zap } from 'lucide-react';
 import { useProgression } from '../hooks/useProgression';
+import { useEngagement } from '../hooks/useEngagement';
 import { AIPillarDiagnostic } from '../components/AIPillarDiagnostic';
-import { getLocalDateString } from '../lib/utils';
+import { getLocalDateString, readLocalActivityLogs } from '../lib/utils';
 
 function addDays(d: Date, n: number): Date {
   const next = new Date(d);
@@ -14,6 +15,7 @@ function addDays(d: Date, n: number): Date {
 
 export function AnalyticsMatrix() {
   const { state } = useProgression();
+  const { stats: engagementStats } = useEngagement();
   const uid = state.userId || state.displayName || 'operator';
   const today = new Date();
   const todayStr = getLocalDateString(today);
@@ -126,6 +128,61 @@ export function AnalyticsMatrix() {
 
   const streakDays = state.streakCount || 0;
 
+  // Real 7-Day Measurable Outcomes (placed above Ranks & XP)
+  const weeklyOutcomes = useMemo(() => {
+    const cutoffStr = getLocalDateString(addDays(today, -6));
+    const execLogs = Array.isArray(state.settings?.execution_logs) ? state.settings.execution_logs : [];
+    const weekExecs = execLogs.filter((l: any) => String(l?.date || '') >= cutoffStr && l?.status !== 'skipped');
+    const focusMinutes = weekExecs.reduce((sum: number, l: any) => sum + (Number(l?.duration_spent ?? l?.duration_spent_mins ?? 0) || 0), 0);
+
+    const workouts: any[] = Array.isArray(state.settings?.ariseWorkoutHistory) ? state.settings.ariseWorkoutHistory : [];
+    const weekWorkouts = workouts.filter((w: any) => String(w?.date || '') >= cutoffStr);
+    const totalVolumeKg = weekWorkouts.reduce((sum: number, w: any) => sum + (Number(w?.totalVolumeKg) || 0), 0);
+
+    const commsList: any[] = Array.isArray(state.settings?.commsHistory) ? state.settings.commsHistory : [];
+    const weekComms = commsList.filter((c: any) => String(c?.date || '') >= cutoffStr);
+    const timedComms = weekComms.filter((c: any) => Number(c?.wpm) > 0 && Number(c?.durationSec) > 0);
+    const avgWpm = timedComms.length > 0
+      ? Math.round(timedComms.reduce((s: number, c: any) => s + Number(c.wpm), 0) / timedComms.length)
+      : null;
+
+    const localLogs = readLocalActivityLogs(uid);
+    const mergedLogs = [
+      ...((engagementStats?.recentActivity || []).map(item => ({
+        date: getLocalDateString(new Date(item.timestamp)),
+        pillar: item.pillar,
+        xp: item.xp,
+        type: item.type,
+      }))),
+      ...localLogs.map(item => ({
+        date: getLocalDateString(new Date(item.created_at)),
+        pillar: item.pillar,
+        xp: item.xp_earned,
+        type: item.action_type,
+      })),
+    ];
+    const seenKeys = new Set<string>();
+    const drillsSolved = mergedLogs.filter(l => {
+      if (l.date < cutoffStr || l.pillar !== 'Study' || Number(l.xp) <= 0 || !/Solved|Challenge|Protocol/i.test(String(l.type || ''))) {
+        return false;
+      }
+      const k = `${l.date}|${l.type}|${l.xp}`;
+      if (seenKeys.has(k)) return false;
+      seenKeys.add(k);
+      return true;
+    }).length;
+
+    return {
+      focusMinutes,
+      focusSessions: weekExecs.length,
+      workoutCount: weekWorkouts.length,
+      totalVolumeKg,
+      commsCount: weekComms.length,
+      avgWpm,
+      drillsSolved,
+    };
+  }, [state.settings?.execution_logs, state.settings?.ariseWorkoutHistory, state.settings?.commsHistory, engagementStats?.recentActivity, uid]);
+
   return (
     <motion.div 
       initial={{ opacity: 0, y: 20 }}
@@ -134,9 +191,43 @@ export function AnalyticsMatrix() {
       className="flex flex-col h-full w-full relative z-10 overflow-hidden"
     >
       <div className="flex-1 overflow-y-auto p-4 md:p-8 pb-32 md:pb-8 space-y-6 scrollbar-none">
-        <div className="flex items-center space-x-3 mb-6">
+        <div className="flex items-center space-x-3 mb-2">
           <Zap className="text-primary" size={28} />
-          <h1 className="text-2xl font-bold text-textMain">Analytics Matrix</h1>
+          <div>
+            <h1 className="text-2xl font-bold text-textMain">Weekly Review &amp; Analytics Matrix</h1>
+            <p className="text-xs text-textMuted">Real measurable outcomes first · Progression ranks second</p>
+          </div>
+        </div>
+
+        {/* 7-Day Real Outcomes First Banner */}
+        <div className="glass-panel p-5 rounded-3xl border border-emerald-500/20 bg-emerald-500/[0.03] space-y-3">
+          <h2 className="text-xs font-black uppercase tracking-widest text-emerald-400">
+            Last 7 Days · Real Measurable Outcomes
+          </h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10">
+              <p className="text-[10px] font-black uppercase text-textMuted">Deep Focus</p>
+              <p className="text-xl font-black font-mono text-white mt-0.5">{weeklyOutcomes.focusMinutes}m</p>
+              <p className="text-[10px] text-textMuted">{weeklyOutcomes.focusSessions} sessions logged</p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10">
+              <p className="text-[10px] font-black uppercase text-textMuted">Skill Drills Mastered</p>
+              <p className="text-xl font-black font-mono text-blue-300 mt-0.5">{weeklyOutcomes.drillsSolved}</p>
+              <p className="text-[10px] text-textMuted">Validated concept solves</p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10">
+              <p className="text-[10px] font-black uppercase text-textMuted">Comms Rehearsals</p>
+              <p className="text-xl font-black font-mono text-cyan-300 mt-0.5">{weeklyOutcomes.commsCount}</p>
+              <p className="text-[10px] text-textMuted">
+                {weeklyOutcomes.avgWpm ? `Avg Pace: ${weeklyOutcomes.avgWpm} WPM` : 'Drafts & timed drills'}
+              </p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10">
+              <p className="text-[10px] font-black uppercase text-textMuted">Arise Training</p>
+              <p className="text-xl font-black font-mono text-emerald-300 mt-0.5">{weeklyOutcomes.workoutCount} sessions</p>
+              <p className="text-[10px] text-textMuted">{weeklyOutcomes.totalVolumeKg.toLocaleString()} kg lifted</p>
+            </div>
+          </div>
         </div>
 
         {/* Top KPIs */}

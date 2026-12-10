@@ -13,6 +13,7 @@ import { cn, isAuthenticatedUid } from '../lib/utils';
 import { useProgression, type Pillar } from '../hooks/useProgression';
 import { TRACK_CONFIGS, getTrackConfig, type UserTrack } from '../lib/trackConfig';
 import { getGeminiApiKey, setGeminiApiKey, testGeminiApiKey } from '../lib/aiService';
+import { normalizeHabitRecords, validateTimetableTasks } from '../lib/protocolRules';
 
 interface TimetableTask {
   id: number;
@@ -29,9 +30,14 @@ interface TimetableTask {
 }
 
 interface HabitTask {
-  id: number;
-  title: string;
-  icon: string;
+  id: number | string;
+  name?: string;
+  title?: string;
+  icon?: string;
+  pillar?: string;
+  dailyGoal?: number;
+  habitType?: string;
+  xpReward?: number;
 }
 
 interface RoadmapPhase {
@@ -147,7 +153,12 @@ export function ControlRoom() {
       xp: t.xp,
     }));
   });
-  const [habits, setHabits]       = useState<HabitTask[]>(defaultHabits);
+  const [habits, setHabits]       = useState<HabitTask[]>(() => {
+    if (Array.isArray(state.settings?.habits) && state.settings.habits.length > 0) {
+      return normalizeHabitRecords(state.settings.habits);
+    }
+    return defaultHabits;
+  });
   const [roadmap, setRoadmap]     = useState<RoadmapPhase[]>(defaultRoadmap);
   const [weightGoal, setWeightGoal] = useState('70');
   const [sapTarget, setSapTarget] = useState('Master Core Skills');
@@ -370,9 +381,15 @@ export function ControlRoom() {
     try {
       setSavedMessage('Synchronizing...');
       
-      // Validation
-      tasks.forEach((t, i) => { if(!t.title || !t.start || !t.end) throw new Error(`Task #${i+1} is incomplete`); });
-      habits.forEach((h, i) => { if(!h.title) throw new Error(`Habit #${i+1} is missing title`); });
+      // Validate timetable blocks independently of habit presets (which use `.name` instead of `.title`)
+      const ttCheck = validateTimetableTasks(tasks);
+      if (!ttCheck.valid) throw new Error(ttCheck.error);
+
+      const normalizedHabits = normalizeHabitRecords(
+        Array.isArray(habits) && habits.length > 0
+          ? habits
+          : (Array.isArray(state.settings?.habits) ? state.settings.habits : [])
+      );
 
       let currentUid = userId;
       if (!currentUid && supabase) {
@@ -387,7 +404,7 @@ export function ControlRoom() {
       
       // Save Locally (never pollute shared _default keys for authenticated users)
       localStorage.setItem(`quantum_timetable_${uid}`, JSON.stringify(tasks));
-      localStorage.setItem(`quantum_habits_${uid}`, JSON.stringify(habits));
+      localStorage.setItem(`quantum_habits_${uid}`, JSON.stringify(normalizedHabits));
       localStorage.setItem(`quantum_roadmap_${uid}`, JSON.stringify(roadmap));
       localStorage.setItem(`quantum_todos_${uid}`, JSON.stringify(todos));
       localStorage.setItem(`quantum_weight_goal_${uid}`, weightGoal);
@@ -396,7 +413,7 @@ export function ControlRoom() {
       if (!isAuthenticatedUid(uid)) {
         localStorage.setItem(`quantum_timetable_default`, JSON.stringify(tasks));
         localStorage.setItem(`quantum_timetable`, JSON.stringify(tasks));
-        localStorage.setItem(`quantum_habits_default`, JSON.stringify(habits));
+        localStorage.setItem(`quantum_habits_default`, JSON.stringify(normalizedHabits));
         localStorage.setItem(`quantum_todos_default`, JSON.stringify(todos));
         localStorage.setItem(`quantum_todos`, JSON.stringify(todos));
         if (userName) {
@@ -405,24 +422,6 @@ export function ControlRoom() {
         }
       }
       setGeminiApiKey(geminiKey);
-
-      // Save Profile & Identity
-      await updateProfile({
-        display_name: userName,
-        goals: goals,
-        settings: {
-          theme: state.theme,
-          baselineLevel: baselineLevel,
-          timetable: tasks,
-          habits: habits,
-          roadmap: roadmap,
-          todos: todos,
-          weightGoal,
-          sapTarget,
-          sundayRest,
-          geminiApiKey: geminiKey
-        }
-      });
 
       // Save sequentially to timetable_tasks table
       if (currentUid && supabase) {
@@ -438,7 +437,7 @@ export function ControlRoom() {
               const [shHrs, shMins] = sh.split(':').map(Number);
               const [ehHrs, ehMins] = eh.split(':').map(Number);
               duration = (ehHrs * 60 + ehMins) - (shHrs * 60 + shMins);
-              if (duration <= 0) duration = 30;
+              if (duration <= 0) duration += 1440;
             } catch (e) {}
 
             const categoryMap: Record<string, string> = {
@@ -521,7 +520,7 @@ export function ControlRoom() {
         theme: state.theme,
         baselineLevel: baselineLevel,
         timetable: tasks,
-        habits: habits,
+        habits: normalizedHabits.length > 0 ? normalizedHabits : habits,
         roadmap: roadmap,
         todos: todos,
         weightGoal,

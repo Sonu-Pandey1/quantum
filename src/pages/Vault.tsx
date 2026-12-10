@@ -12,13 +12,15 @@ import { getLocalDateString } from '../lib/utils';
 import { supabase } from '../lib/supabaseClient';
 import { syncHabitFromExternal, incrementMatchingTargetMilestone } from '../lib/autoSync';
 import { computeBudget503020 } from '../lib/vaultMath';
+import { computeVaultFinancials, type VaultEntryType } from '../lib/protocolRules';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 
 export interface LedgerEntry {
   id: string;
+  remoteId?: string;
   title: string;
   amount: number;
-  type: 'investment' | 'income' | 'expense' | 'asset';
+  type: VaultEntryType;
   spendKind?: 'need' | 'want';
   pillar: Pillar;
   date: string;
@@ -117,18 +119,42 @@ export function Vault() {
           .order('created_at', { ascending: false })
           .limit(200);
         if (!error && Array.isArray(data) && active && data.length > 0) {
-          const mappedRemote: LedgerEntry[] = data.map((row: any) => ({
-            id: `db-${row.id}`,
-            title: row.description,
-            amount: Number(row.amount) || 0,
-            type: 'investment',
-            pillar: 'Finance',
-            date: row.created_at ? getLocalDateString(new Date(row.created_at)) : getLocalDateString(),
-          }));
+          const mappedRemote: LedgerEntry[] = data.map((row: any) => {
+            const rawDesc = String(row.description || '');
+            let inferredType: VaultEntryType = 'investment';
+            let cleanTitle = rawDesc;
+            if (rawDesc.startsWith('[TRANSFER] ')) {
+              inferredType = 'transfer';
+              cleanTitle = rawDesc.slice('[TRANSFER] '.length);
+            } else if (rawDesc.startsWith('[ASSET] ')) {
+              inferredType = 'asset';
+              cleanTitle = rawDesc.slice('[ASSET] '.length);
+            }
+            return {
+              id: `db-${row.id}`,
+              remoteId: String(row.id),
+              title: cleanTitle,
+              amount: Number(row.amount) || 0,
+              type: inferredType,
+              pillar: 'Finance',
+              date: row.created_at ? getLocalDateString(new Date(row.created_at)) : getLocalDateString(),
+            };
+          });
           setEntries(prev => {
-            // Avoid duplicating entries that share exact title+amount+date from local creation
-            const existingSignatures = new Set(prev.map(p => `${p.title.toLowerCase()}|${p.amount}|${p.date}`));
-            const freshFromDb = mappedRemote.filter(r => !prev.some(p => p.id === r.id) && !existingSignatures.has(`${r.title.toLowerCase()}|${r.amount}|${r.date}`));
+            const trackedRemoteIds = new Set(
+              prev.flatMap(p => [p.remoteId, p.id.startsWith('db-') ? p.id.slice(3) : null].filter(Boolean))
+            );
+            const legacySignaturesWithoutRemoteId = new Set(
+              prev
+                .filter(p => !p.remoteId && !p.id.startsWith('db-'))
+                .map(p => `${p.title.toLowerCase()}|${p.amount}|${p.date}`)
+            );
+            const freshFromDb = mappedRemote.filter(r => {
+              if (trackedRemoteIds.has(r.remoteId || '')) return false;
+              const sig = `${r.title.toLowerCase()}|${r.amount}|${r.date}`;
+              if (legacySignaturesWithoutRemoteId.has(sig)) return false;
+              return true;
+            });
             if (freshFromDb.length === 0) return prev;
             return [...prev, ...freshFromDb].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
           });
@@ -177,10 +203,7 @@ export function Vault() {
 
   // Compute live financial totals & real Monthly Cashflow Breakdown
   const financials = useMemo(() => {
-    let totalInvestments = 0;
-    let totalIncome = 0;
-    let totalExpenses = 0;
-    let totalAssets = 0;
+    const core = computeVaultFinancials(entries);
     const byMonth: Record<string, { month: string; income: number; expense: number; invested: number }> = {};
 
     entries.forEach(e => {
@@ -189,31 +212,27 @@ export function Vault() {
       if (!byMonth[monthKey]) {
         byMonth[monthKey] = { month: monthKey, income: 0, expense: 0, invested: 0 };
       }
-      if (e.type === 'investment') {
-        totalInvestments += amt;
+      if (e.type === 'investment' || e.type === 'transfer') {
         byMonth[monthKey].invested += amt;
       } else if (e.type === 'income') {
-        totalIncome += amt;
         byMonth[monthKey].income += amt;
       } else if (e.type === 'expense') {
-        totalExpenses += amt;
         byMonth[monthKey].expense += amt;
       } else if (e.type === 'asset') {
-        totalAssets += amt;
         byMonth[monthKey].invested += amt;
       }
     });
 
-    const netWorth = (totalIncome + totalAssets + totalInvestments) - totalExpenses;
-    const cashReserve = Math.max(0, totalIncome - totalExpenses);
-    const savingsRate = totalIncome > 0 ? Math.max(0, Math.round(((totalIncome - totalExpenses) / totalIncome) * 100)) : 0;
-    const monthsTracked = Math.max(1, Object.keys(byMonth).length);
-    const avgMonthlyExpense = totalExpenses > 0 ? Math.round(totalExpenses / monthsTracked) : 0;
-    const runwayMonths = avgMonthlyExpense > 0
-      ? Number(((cashReserve + totalAssets) / avgMonthlyExpense).toFixed(1))
+    const savingsRate = core.totalIncome > 0
+      ? Math.max(0, Math.round(((core.totalIncome - core.totalExpenses) / core.totalIncome) * 100))
       : 0;
-    const expenseRatioPct = totalIncome > 0 ? Math.round((totalExpenses / totalIncome) * 100) : 0;
-    const investRatioPct = totalIncome > 0 ? Math.round((totalInvestments / totalIncome) * 100) : 0;
+    const monthsTracked = Math.max(1, Object.keys(byMonth).length);
+    const avgMonthlyExpense = core.totalExpenses > 0 ? Math.round(core.totalExpenses / monthsTracked) : 0;
+    const runwayMonths = avgMonthlyExpense > 0
+      ? Number(((Math.max(0, core.cashReserve) + core.totalAssets) / avgMonthlyExpense).toFixed(1))
+      : 0;
+    const expenseRatioPct = core.totalIncome > 0 ? Math.round((core.totalExpenses / core.totalIncome) * 100) : 0;
+    const investRatioPct = core.totalIncome > 0 ? Math.round((core.totalInvestments / core.totalIncome) * 100) : 0;
     const monthlyBreakdown = Object.values(byMonth)
       .sort((a, b) => a.month.localeCompare(b.month))
       .slice(-6)
@@ -226,12 +245,12 @@ export function Vault() {
       });
 
     return {
-      totalInvestments,
-      totalIncome,
-      totalExpenses,
-      totalAssets,
-      netWorth: Math.max(0, netWorth),
-      cashReserve,
+      totalInvestments: core.totalInvestments,
+      totalIncome: core.totalIncome,
+      totalExpenses: core.totalExpenses,
+      totalAssets: core.totalAssets,
+      netWorth: core.netWorth,
+      cashReserve: Math.max(0, core.cashReserve),
       savingsRate,
       avgMonthlyExpense,
       runwayMonths,
@@ -245,7 +264,7 @@ export function Vault() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [mTitle, setMTitle] = useState('');
   const [mAmount, setMAmount] = useState('');
-  const [mType, setMType] = useState<'investment' | 'income' | 'expense' | 'asset'>('investment');
+  const [mType, setMType] = useState<VaultEntryType>('investment');
   const [mSpendKind, setMSpendKind] = useState<'need' | 'want'>('need');
   const [mPillar, setMPillar] = useState<Pillar>('Finance');
 
@@ -263,7 +282,7 @@ export function Vault() {
     const dateStr = getLocalDateString();
 
     const newEntry: LedgerEntry = {
-      id: `v-${Date.now()}`,
+      id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: mTitle.trim(),
       amount: val,
       type: mType,
@@ -272,42 +291,57 @@ export function Vault() {
       date: dateStr,
     };
 
+    // Persist investments/transfers/assets to Supabase `investments` table and capture exact primary-key remoteId
+    if ((mType === 'investment' || mType === 'asset' || mType === 'transfer') && supabase) {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session?.user) {
+          const encodedDesc =
+            mType === 'transfer'
+              ? `[TRANSFER] ${newEntry.title}`
+              : mType === 'asset'
+                ? `[ASSET] ${newEntry.title}`
+                : newEntry.title;
+          const { data: insertedRow } = await supabase
+            .from('investments')
+            .insert({
+              user_id: session.user.id,
+              description: encodedDesc,
+              amount: newEntry.amount,
+              created_at: new Date().toISOString(),
+            })
+            .select('id')
+            .single();
+          if (insertedRow?.id) {
+            newEntry.remoteId = String(insertedRow.id);
+          }
+        }
+      } catch (err) {
+        console.warn('[Vault] investments insert warning:', err);
+      }
+    }
+
     setEntries(prev => {
       const next = [newEntry, ...prev];
       persistVaultToProfile(next);
       return next;
     });
 
-    // Persist investments/assets to Supabase `investments` table cleanly
-    if ((mType === 'investment' || mType === 'asset') && supabase) {
-      void (async () => {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session?.user) {
-            await supabase.from('investments').insert({
-              user_id: session.user.id,
-              description: newEntry.title,
-              amount: newEntry.amount,
-              created_at: new Date().toISOString(),
-            });
-          }
-        } catch (err) {
-          console.warn('[Vault] investments insert warning:', err);
-        }
-      })();
-    }
-
     // Auto-sync Finance habits & milestones
-    const res = syncHabitFromExternal(uid, /ledger|cashflow|wealth|finance|audit|invest/i, dateStr, 'Finance');
-    if (mType === 'investment' || mType === 'asset') {
+    const res = syncHabitFromExternal(uid, /ledger|cashflow|wealth|finance|audit|invest/i, dateStr, 'Finance', 'vault_entry');
+    if (mType === 'investment' || mType === 'asset' || mType === 'transfer') {
       await incrementMatchingTargetMilestone('Finance', /portfolio|asset|monetizable|project/i, 1, state.settings, updateProfile, undefined, uid);
     }
 
-    // Award Finance XP on wealth investments
-    if (mType === 'investment' || mType === 'asset') {
+    // Award Finance XP on wealth allocations/investments
+    if (mType === 'investment' || mType === 'asset' || mType === 'transfer') {
       const xpGained = Math.min(100, Math.max(20, Math.round(val / 100)));
       await addXp(mPillar, `Vault: Logged ${mTitle.trim()}`, xpGained);
-      toast.success(`🎉 Asset Logged! +${xpGained} ${mPillar} XP${res.syncedHabitNames.length > 0 ? ` · Checked ${res.syncedHabitNames[0]}` : ''}`);
+      toast.success(
+        mType === 'transfer'
+          ? `🔄 Cash → Investment Transfer Logged! +${xpGained} ${mPillar} XP${res.syncedHabitNames.length > 0 ? ` · Checked ${res.syncedHabitNames[0]}` : ''}`
+          : `🎉 Asset Logged! +${xpGained} ${mPillar} XP${res.syncedHabitNames.length > 0 ? ` · Checked ${res.syncedHabitNames[0]}` : ''}`
+      );
     } else {
       toast.success(`Transaction Recorded in Ledger${res.syncedHabitNames.length > 0 ? ` · Checked ${res.syncedHabitNames[0]}` : ''}`);
     }
@@ -329,10 +363,9 @@ export function Vault() {
           try {
             const { data: { session } } = await supabase.auth.getSession();
             if (session?.user) {
-              if (id.startsWith('db-')) {
-                await supabase.from('investments').delete().eq('id', id.slice(3)).eq('user_id', session.user.id);
-              } else if (targetEntry.type === 'investment' || targetEntry.type === 'asset') {
-                await supabase.from('investments').delete().eq('user_id', session.user.id).eq('description', targetEntry.title).eq('amount', targetEntry.amount);
+              const targetRemoteId = targetEntry.remoteId || (id.startsWith('db-') ? id.slice(3) : null);
+              if (targetRemoteId) {
+                await supabase.from('investments').delete().eq('id', targetRemoteId).eq('user_id', session.user.id);
               }
             }
           } catch {}
@@ -630,7 +663,7 @@ export function Vault() {
               <div key={entry.id} className="p-4 rounded-2xl bg-background/60 border border-white/5 space-y-2 hover:border-yellow-500/20 transition-all group">
                   <div className="flex items-center justify-between">
                     <span className="text-[9px] font-black uppercase text-yellow-500 tracking-wider">
-                      {entry.pillar} • {entry.type}{entry.type === 'expense' && entry.spendKind ? ` (${entry.spendKind})` : ''}
+                      {entry.pillar} • {entry.type === 'transfer' ? 'transfer (cash→invest)' : entry.type}{entry.type === 'expense' && entry.spendKind ? ` (${entry.spendKind})` : ''}
                     </span>
                     <button
                       onClick={() => handleDeleteEntry(entry.id)}
@@ -710,7 +743,8 @@ export function Vault() {
                       onChange={e => setMType(e.target.value as any)}
                       className="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-2 text-xs text-white outline-none"
                     >
-                      <option value="investment">Investment (Asset)</option>
+                      <option value="transfer">Transfer (Cash → Investment)</option>
+                      <option value="investment">Investment (External)</option>
                       <option value="income">Income</option>
                       <option value="expense">Expense</option>
                       <option value="asset">Equity / Asset</option>

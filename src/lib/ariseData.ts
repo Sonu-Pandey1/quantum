@@ -431,28 +431,60 @@ export function buildAriseDailyQuest(
   const splitIdx = ((dayIndex % allPrograms.length) + allPrograms.length) % allPrograms.length;
   const tpl = allPrograms[splitIdx];
 
+  const isBodyweightOnly = profile.equipment === 'Bodyweight Only';
   const isHomeOnly = profile.equipment !== 'Full gym';
   const excludedSet = new Set(excludedIds);
+
+  const isCompatibleExercise = (ex: AriseExercise): boolean => {
+    if (excludedSet.has(ex.id)) return false;
+    if (isBodyweightOnly) {
+      if (ex.equipment !== 'home') return false;
+      if (/\b(band|kettlebell|barbell|dumbbell|cable|machine|smith|ez[- ]bar)\b/i.test(`${ex.name} ${ex.cue || ''}`)) {
+        return false;
+      }
+      return true;
+    }
+    if (isHomeOnly) {
+      return ex.equipment !== 'gym';
+    }
+    return true;
+  };
 
   const levelBoostSets = hunterLevel >= 25 ? 1 : 0;
   const setCount = isRelaxMode ? 2 : 3 + levelBoostSets;
 
-  const chosenExercises = tpl.exerciseIds
-    .map(id => ARISE_EXERCISES.find(ex => ex.id === id))
-    .filter((ex): ex is AriseExercise => Boolean(ex && !excludedSet.has(ex.id)))
-    .map(ex => {
-      if (isHomeOnly && ex.equipment === 'gym') {
-        const homeAlt = ARISE_EXERCISES.find(
-          alt => alt.muscleGroup === ex.muscleGroup && alt.equipment !== 'gym' && !excludedSet.has(alt.id)
-        );
-        return homeAlt || ex;
+  const usedIds = new Set<string>();
+  const chosenExercises: AriseExercise[] = [];
+
+  for (const id of tpl.exerciseIds) {
+    const baseEx = ARISE_EXERCISES.find(ex => ex.id === id);
+    if (!baseEx) continue;
+
+    if (isCompatibleExercise(baseEx) && !usedIds.has(baseEx.id)) {
+      chosenExercises.push(baseEx);
+      usedIds.add(baseEx.id);
+      continue;
+    }
+
+    // Find a unique compatible replacement in the same muscle group first, then any compatible unique exercise
+    const sameGroupAlt = ARISE_EXERCISES.find(
+      alt => alt.muscleGroup === baseEx.muscleGroup && isCompatibleExercise(alt) && !usedIds.has(alt.id)
+    );
+    if (sameGroupAlt) {
+      chosenExercises.push(sameGroupAlt);
+      usedIds.add(sameGroupAlt.id);
+    } else {
+      const anyCompatAlt = ARISE_EXERCISES.find(alt => isCompatibleExercise(alt) && !usedIds.has(alt.id));
+      if (anyCompatAlt) {
+        chosenExercises.push(anyCompatAlt);
+        usedIds.add(anyCompatAlt.id);
       }
-      return ex;
-    });
+    }
+  }
 
   const finalList = chosenExercises.length > 0
     ? chosenExercises
-    : ARISE_EXERCISES.filter(e => !excludedSet.has(e.id)).slice(0, 4);
+    : ARISE_EXERCISES.filter(e => isCompatibleExercise(e)).slice(0, 4);
 
   return {
     questTitle: isRelaxMode ? `${tpl.name} (Survival Floor)` : tpl.name,
@@ -576,3 +608,64 @@ export function getMealsForDiet(pref: DietPreference = 'non-veg'): MealTemplateS
 }
 
 export const ARISE_MEAL_SLOTS = getMealsForDiet('non-veg');
+
+export interface AriseWorkoutSetRecord {
+  setIndex: number;
+  weightKg: number;
+  reps: number;
+  completed: boolean;
+}
+
+export interface AriseWorkoutExerciseRecord {
+  exerciseId: string;
+  name: string;
+  muscleGroup: MuscleGroup;
+  sets: AriseWorkoutSetRecord[];
+}
+
+export interface AriseWorkoutSessionRecord {
+  sessionId: string;
+  date: string;
+  questTitle: string;
+  programId?: string;
+  equipmentMode: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  durationMins: number;
+  setsCompleted: number;
+  totalSets: number;
+  totalVolumeKg: number;
+  xpAward: number;
+  isPartial: boolean;
+  exercises: AriseWorkoutExerciseRecord[];
+}
+
+/**
+ * Recomputes total volume and completed sets for a normalized Arise workout session
+ * after logging or editing set values.
+ */
+export function recalculateWorkoutSessionTotals(
+  session: AriseWorkoutSessionRecord
+): AriseWorkoutSessionRecord {
+  let setsCompleted = 0;
+  let totalSets = 0;
+  let totalVolumeKg = 0;
+
+  for (const ex of session.exercises || []) {
+    for (const s of ex.sets || []) {
+      totalSets += 1;
+      if (s.completed) {
+        setsCompleted += 1;
+        totalVolumeKg += Math.max(0, Number(s.weightKg) || 0) * Math.max(0, Number(s.reps) || 0);
+      }
+    }
+  }
+
+  return {
+    ...session,
+    setsCompleted,
+    totalSets,
+    totalVolumeKg: Math.round(totalVolumeKg),
+    isPartial: totalSets > 0 && setsCompleted < totalSets,
+  };
+}

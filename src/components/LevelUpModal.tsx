@@ -41,6 +41,7 @@ export function LevelUpModal() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
+          onClick={closeLevelUp}
           className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 backdrop-blur-md"
         >
           <motion.div 
@@ -48,6 +49,7 @@ export function LevelUpModal() {
             animate={{ scale: 1, y: 0, rotate: 0 }}
             exit={{ scale: 1.1, opacity: 0 }}
             transition={{ type: "spring", bounce: 0.5, duration: 0.8 }}
+            onClick={(e) => e.stopPropagation()}
             className="relative flex flex-col items-center text-center p-8 max-w-lg"
           >
             {/* Explosion effects */}
@@ -56,7 +58,7 @@ export function LevelUpModal() {
             <motion.div
               animate={{ rotate: 360 }}
               transition={{ duration: 10, repeat: Infinity, ease: "linear" }}
-              className="absolute w-64 h-64 border-[4px] border-dashed border-primary/30 rounded-full"
+              className="absolute w-64 h-64 border-[4px] border-dashed border-primary/30 rounded-full pointer-events-none"
             />
 
             <div className="w-24 h-24 bg-gradient-to-tr from-primary to-purple-600 rounded-3xl flex items-center justify-center mb-6 shadow-[0_0_50px_rgba(59,130,246,0.6)] relative z-10 p-[2px]">

@@ -1,6 +1,8 @@
+import type { VaultEntryType } from './protocolRules';
+
 export interface BudgetEntryLike {
   amount: number;
-  type: 'investment' | 'income' | 'expense' | 'asset';
+  type: VaultEntryType;
   spendKind?: 'need' | 'want';
 }
 
@@ -30,7 +32,7 @@ export function computeBudget503020(entries: BudgetEntryLike[]): Budget503020Sum
     const amt = Math.max(0, Number(e.amount) || 0);
     if (e.type === 'income') {
       totalIncome += amt;
-    } else if (e.type === 'investment' || e.type === 'asset') {
+    } else if (e.type === 'investment' || e.type === 'asset' || e.type === 'transfer') {
       savingsAndInvested += amt;
     } else if (e.type === 'expense') {
       if (e.spendKind === 'want') wantsSpend += amt;

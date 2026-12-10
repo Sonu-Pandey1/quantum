@@ -63,6 +63,54 @@ export function AuthScreen() {
     }
   };
 
+  const handleForgotPassword = async () => {
+    if (!supabase) return;
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Enter your email address above first, then click Forgot Password.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setNotice('');
+    try {
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: window.location.origin,
+      });
+      if (resetErr) throw resetErr;
+      setNotice('Password reset instructions sent to your email inbox.');
+    } catch (err: any) {
+      setError(err.message || 'Could not send password reset email.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    if (!supabase) return;
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Enter your email address above to resend confirmation.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setNotice('');
+    try {
+      const { error: resendErr } = await supabase.auth.resend({
+        type: 'signup',
+        email: cleanEmail,
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (resendErr) throw resendErr;
+      setNotice('Confirmation email resent. Check your inbox or spam folder.');
+    } catch (err: any) {
+      setError(err.message || 'Could not resend confirmation email.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleGoogleAuth = async () => {
     if (!supabase) return;
     setLoading(true);
@@ -193,10 +241,35 @@ export function AuthScreen() {
             <span>Google Core Access</span>
           </button>
 
-          <div className="mt-8 text-center">
+          <div className="mt-6 flex flex-col items-center gap-2 text-center">
+            {mode === 'login' && (
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={loading}
+                  className="text-[11px] text-primary/80 hover:text-primary font-semibold transition-colors"
+                >
+                  Forgot Password?
+                </button>
+                <span className="text-white/15">•</span>
+                <button
+                  type="button"
+                  onClick={handleResendConfirmation}
+                  disabled={loading}
+                  className="text-[11px] text-textMuted hover:text-textMain transition-colors"
+                >
+                  Resend Confirmation
+                </button>
+              </div>
+            )}
             <button 
               type="button"
-              onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}
+              onClick={() => {
+                setError('');
+                setNotice('');
+                setMode(mode === 'login' ? 'signup' : 'login');
+              }}
               className="text-xs text-textMuted hover:text-textMain transition-colors"
             >
               {mode === 'login' ? 'Establish New Command Profile' : 'Return to Authorization'}

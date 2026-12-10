@@ -94,5 +94,7 @@ BEGIN
 END;
 $$;
 
--- Execute clean Level 1 reset (set second param TRUE if you also want streak reset to 0)
-SELECT * FROM public.reset_user_to_level_one('5c3a1a92-daf2-44dc-9f81-d67aed09794d'::uuid, TRUE);
+-- IMPORTANT SAFETY GUARD: Do not auto-execute a destructive reset when deploying
+-- this SQL file. To reset a specific account intentionally, uncomment and run
+-- explicitly with the verified target UUID:
+-- SELECT * FROM public.reset_user_to_level_one('TARGET_USER_UUID'::uuid, TRUE);

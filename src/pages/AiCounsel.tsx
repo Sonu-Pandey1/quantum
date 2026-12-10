@@ -65,8 +65,8 @@ export function AiCounsel() {
   const [userTasks, setUserTasks] = useState<SavedTask[]>([]);
   const [optimizedTasksList, setOptimizedTasksList] = useState<any[]>([]);
 
-  // Telemetry Sync States for dynamic AI coaching (always synced by default so AI sees entire app)
-  const [syncAppData, setSyncAppData] = useState(true);
+  // Telemetry Sync States (explicitly opt-in: default OFF so private data is never sent without consent)
+  const [syncAppData, setSyncAppData] = useState(false);
   const [readinessScore, setReadinessScore] = useState(100);
   const [completedHabitsCount, setCompletedHabitsCount] = useState(0);
   const [totalHabitsCount, setTotalHabitsCount] = useState(0);
@@ -478,7 +478,7 @@ How shall we optimize your path today? You can converse with me directly, compil
               <span>Hyper-Advisor Workspace</span>
               <span>•</span>
               <span className={isKeySaved ? "text-emerald-400 font-bold" : "text-amber-500 font-bold animate-pulse"}>
-                {isKeySaved ? "Synapse Online" : "Synapse Keys Incomplete"}
+                {isKeySaved ? "Synapse Online (Gemini 2.5 Flash)" : "Synapse Offline · Local Fallback Mode"}
               </span>
             </p>
           </div>
@@ -712,13 +712,23 @@ How shall we optimize your path today? You can converse with me directly, compil
                   </div>
                 </div>
 
-                {/* Sci-fi System Status Badge */}
-                <div className="bg-[#10b981]/5 border border-[#10b981]/15 rounded-xl p-3.5 flex flex-col text-center">
-                  <span className="text-[10px] font-black uppercase text-[#10b981] tracking-widest animate-pulse mb-1">
-                    Neural Uplink Stable
+                {/* System Status Badge — single truthful status source */}
+                <div className={cn(
+                  "rounded-xl p-3.5 flex flex-col text-center border",
+                  isKeySaved
+                    ? "bg-[#10b981]/5 border-[#10b981]/20"
+                    : "bg-amber-500/5 border-amber-500/20"
+                )}>
+                  <span className={cn(
+                    "text-[10px] font-black uppercase tracking-widest mb-1",
+                    isKeySaved ? "text-[#10b981]" : "text-amber-400"
+                  )}>
+                    {isKeySaved ? "Neural Uplink Stable" : "Local Advisor Mode"}
                   </span>
                   <span className="text-[9px] text-textMuted leading-relaxed font-mono uppercase">
-                    Gemini model 2.5 flash active
+                    {isKeySaved
+                      ? `Gemini 2.5 Flash Active · OS Sync ${syncAppData ? 'ON' : 'OFF'}`
+                      : `Offline Coaching Ready · Add Gemini Key to enable cloud AI`}
                   </span>
                 </div>
               </div>
