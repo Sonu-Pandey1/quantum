@@ -45,15 +45,23 @@ export function useEngagement() {
     loading: true
   });
 
-  const buildMergedActivity = (remoteItems: RecentActivityItem[], uid?: string | null): RecentActivityItem[] => {
+  const [resetEpochState, setResetEpochState] = useState<string | null>(null);
+
+  const buildMergedActivity = (remoteItems: RecentActivityItem[], uid?: string | null, resetEpoch?: string | null): RecentActivityItem[] => {
     const map = new Map<string, RecentActivityItem>();
+    const resetMs = resetEpoch && !isNaN(Date.parse(resetEpoch)) ? Date.parse(resetEpoch) : 0;
+    const cutoffMs = Math.max(Date.now() - 15 * 24 * 60 * 60 * 1000, resetMs);
+
     for (const r of remoteItems) {
+      const rTs = new Date(r.timestamp).getTime();
+      if (resetMs > 0 && Number.isFinite(rTs) && rTs < resetMs) continue;
+      if (/^\[(Audit Backfill|Audit Trace|Audit Sync)\]/i.test(r.type)) continue;
       map.set(r.id, r);
     }
 
-    const cutoffMs = Date.now() - 15 * 24 * 60 * 60 * 1000;
     const localItems = readLocalActivityLogs(uid);
     for (const item of localItems) {
+      if (/^\[(Audit Backfill|Audit Trace|Audit Sync)\]/i.test(String(item.action_type || ''))) continue;
       const ts = new Date(item.created_at).getTime();
       if (!Number.isFinite(ts) || ts < cutoffMs) continue;
       // Skip if an identical-minute remote activity already exists for same action & pillar
@@ -137,55 +145,70 @@ export function useEngagement() {
       // First record today's login if RPC is available
       await recordLoginToday(user.id);
 
-      // Initial load: Fetch last 15 days of activity
+      // Initial load: Fetch last 15 days of activity (clamped to resetEpoch if user reset to Level 1)
       const fifteenDaysAgo = new Date();
       fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
       fifteenDaysAgo.setHours(0, 0, 0, 0);
       const fifteenDaysIso = fifteenDaysAgo.toISOString();
 
-      // Optimize: Use Promise.all to fetch all data in parallel
+      // Fetch profile first to check resetEpoch
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('current_login_streak, longest_login_streak, last_login_date, streak_count, last_activity_date, settings')
+        .eq('id', user.id)
+        .single();
+
+      const resetEpoch: string | null = (profile as any)?.settings?.resetEpoch || null;
+      setResetEpochState(resetEpoch);
+      const effectiveIso = resetEpoch && Date.parse(resetEpoch) > Date.parse(fifteenDaysIso)
+        ? resetEpoch
+        : fifteenDaysIso;
+      const resetDateStr = resetEpoch && !isNaN(Date.parse(resetEpoch))
+        ? format(new Date(resetEpoch), 'yyyy-MM-dd')
+        : null;
+
+      let dailyActQuery = supabase
+        .from('daily_activity')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', user.id)
+        .gt('activity_count', 0);
+      if (resetDateStr) dailyActQuery = dailyActQuery.gte('date', resetDateStr);
+
+      // Optimize: Use Promise.all to fetch remaining data in parallel
       const [
-        { data: profile },
         { count: totalLoginDays },
         { count: totalActiveDays },
         { data: activityRows }
       ] = await Promise.all([
         supabase
-          .from('profiles')
-          .select('current_login_streak, longest_login_streak, last_login_date, streak_count, last_activity_date')
-          .eq('id', user.id)
-          .single(),
-        supabase
           .from('login_logs')
           .select('*', { count: 'exact', head: true })
           .eq('user_id', user.id),
-        supabase
-          .from('daily_activity')
-          .select('*', { count: 'exact', head: true })
-          .eq('user_id', user.id)
-          .gt('activity_count', 0),
+        dailyActQuery,
         supabase
           .from('activity_logs')
           .select('id, action_type, pillar, xp_earned, created_at')
           .eq('user_id', user.id)
-          .gte('created_at', fifteenDaysIso)
+          .gte('created_at', effectiveIso)
           .order('created_at', { ascending: false })
           .range(0, ITEMS_PER_PAGE - 1)
       ]);
 
-      const remoteRecentActivity: RecentActivityItem[] = (activityRows || []).map(item => {
-        const [type, breakdown] = (item.action_type || '').split('|');
-        return {
-          id: item.id,
-          type: type || 'Activity',
-          breakdown: breakdown || null,
-          pillar: item.pillar ?? 'General',
-          xp: item.xp_earned ?? 0,
-          timestamp: item.created_at,
-          relativeTime: formatDistanceToNow(parseISO(item.created_at), { addSuffix: true }),
-        };
-      });
-      const recentActivity = buildMergedActivity(remoteRecentActivity, user.id);
+      const remoteRecentActivity: RecentActivityItem[] = (activityRows || [])
+        .filter((item: any) => !/^\[(Audit Backfill|Audit Trace|Audit Sync)\]/i.test(String(item.action_type || '')))
+        .map(item => {
+          const [type, breakdown] = (item.action_type || '').split('|');
+          return {
+            id: item.id,
+            type: type || 'Activity',
+            breakdown: breakdown || null,
+            pillar: item.pillar ?? 'General',
+            xp: item.xp_earned ?? 0,
+            timestamp: item.created_at,
+            relativeTime: formatDistanceToNow(parseISO(item.created_at), { addSuffix: true }),
+          };
+        });
+      const recentActivity = buildMergedActivity(remoteRecentActivity, user.id, resetEpoch);
 
       const todayStr = format(new Date(), 'yyyy-MM-dd');
       const effectiveStreak = profile?.streak_count ?? 0;
@@ -200,7 +223,7 @@ export function useEngagement() {
       );
       const effectiveActiveDays = Math.max(
         totalActiveDays ?? 0,
-        (activityRows?.length ?? 0) > 0 ? 1 : 0,
+        (remoteRecentActivity.length > 0 || recentActivity.length > 0) ? 1 : 0,
         effectiveStreak > 0 ? 1 : 0
       );
 
@@ -242,17 +265,23 @@ export function useEngagement() {
       fifteenDaysAgo.setHours(0, 0, 0, 0);
       const fifteenDaysIso = fifteenDaysAgo.toISOString();
 
-      // Load next page of 15-day activity logs
+      const effectiveIso = resetEpochState && Date.parse(resetEpochState) > Date.parse(fifteenDaysIso)
+        ? resetEpochState
+        : fifteenDaysIso;
+
+      // Load next page of 15-day activity logs (clamped to resetEpoch)
       const { data: activityRows } = await supabase
         .from('activity_logs')
         .select('id, action_type, pillar, xp_earned, created_at')
         .eq('user_id', user.id)
-        .gte('created_at', fifteenDaysIso)
+        .gte('created_at', effectiveIso)
         .order('created_at', { ascending: false })
         .range(start, end);
 
       if (activityRows && activityRows.length > 0) {
-        const newItems: RecentActivityItem[] = activityRows.map(item => {
+        const newItems: RecentActivityItem[] = activityRows
+          .filter((item: any) => !/^\[(Audit Backfill|Audit Trace|Audit Sync)\]/i.test(String(item.action_type || '')))
+          .map(item => {
           const [type, breakdown] = (item.action_type || '').split('|');
           return {
             id: item.id,

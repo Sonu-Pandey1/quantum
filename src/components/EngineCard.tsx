@@ -72,15 +72,29 @@ function parseTime(timeStr?: any): Date {
   return date;
 }
 
+function parseMinutesOfDay(timeStr?: string): number | null {
+  if (!timeStr || typeof timeStr !== 'string' || !timeStr.includes(':')) return null;
+  const trimmed = timeStr.trim();
+  const ampmMatch = trimmed.match(/\b(AM|PM)\b/i);
+  const cleanTime = trimmed.replace(/\s*(AM|PM)\s*/i, '');
+  const parts = cleanTime.split(':');
+  let h = parseInt(parts[0], 10);
+  const m = parseInt(parts[1] || '0', 10);
+  if (isNaN(h)) return null;
+  if (ampmMatch) {
+    const mer = ampmMatch[1].toUpperCase();
+    if (mer === 'PM' && h < 12) h += 12;
+    if (mer === 'AM' && h === 12) h = 0;
+  }
+  return h * 60 + (isNaN(m) ? 0 : m);
+}
+
 export function isTimeInRange(now: Date, startStr?: string, endStr?: string): boolean {
-  if (!startStr || !endStr) return false;
-  const [sH, sM] = startStr.split(':').map(Number);
-  const [eH, eM] = endStr.split(':').map(Number);
-  if (isNaN(sH) || isNaN(eH)) return false;
+  const startMinutes = parseMinutesOfDay(startStr);
+  const endMinutes = parseMinutesOfDay(endStr);
+  if (startMinutes === null || endMinutes === null) return false;
 
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
-  const startMinutes = sH * 60 + (isNaN(sM) ? 0 : sM);
-  let endMinutes = eH * 60 + (isNaN(eM) ? 0 : eM);
 
   // If overnight or midnight boundary (e.g. 22:00 to 00:00 or 23:00 to 06:00)
   if (endMinutes <= startMinutes) {
@@ -95,14 +109,11 @@ export function calculateScheduledDuration(startStr?: string, endStr?: string, f
 }
 
 export function hasTaskEnded(now: Date, startStr?: string, endStr?: string): boolean {
-  if (!startStr || !endStr) return false;
-  const [sH, sM] = startStr.split(':').map(Number);
-  const [eH, eM] = endStr.split(':').map(Number);
-  if (isNaN(sH) || isNaN(eH)) return false;
+  const startMinutes = parseMinutesOfDay(startStr);
+  const endMinutes = parseMinutesOfDay(endStr);
+  if (startMinutes === null || endMinutes === null) return false;
 
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
-  const startMinutes = sH * 60 + (isNaN(sM) ? 0 : sM);
-  let endMinutes = eH * 60 + (isNaN(eM) ? 0 : eM);
 
   if (endMinutes <= startMinutes) {
     // Overnight: active if current >= startMinutes OR current <= endMinutes
@@ -225,12 +236,16 @@ export function EngineCard() {
   const [endStatus, setEndStatus] = useState<'completed' | 'left_midway'>('completed');
   const [endReason, setEndReason] = useState('');
   const [endError, setEndError] = useState('');
+  const [manualTaskOverride, setManualTaskOverride] = useState<Task | null>(null);
 
   const isSessionActiveRef = useRef(isSessionActive);
   const sessionStartTimeRef = useRef(sessionStartTime);
   const sessionTaskIdRef = useRef(sessionTaskId);
   const sessionTaskTitleRef = useRef(sessionTaskTitle);
   const elapsedSecondsRef = useRef(elapsedSeconds);
+  const showEndModalRef = useRef(showEndModal);
+  const endedSessionStartsRef = useRef<Set<string>>(new Set());
+  const hydratedCloudSessionStartRef = useRef<string | null>(null);
   const isAutoCompletingRef = useRef(false);
   const isReconcilingRef = useRef(false);
   const isProgressionLoadingRef = useRef(Boolean(progressionLoading));
@@ -242,6 +257,7 @@ export function EngineCard() {
   useEffect(() => { sessionTaskIdRef.current = sessionTaskId; }, [sessionTaskId]);
   useEffect(() => { sessionTaskTitleRef.current = sessionTaskTitle; }, [sessionTaskTitle]);
   useEffect(() => { elapsedSecondsRef.current = elapsedSeconds; }, [elapsedSeconds]);
+  useEffect(() => { showEndModalRef.current = showEndModal; }, [showEndModal]);
 
 
   // Executed tasks for today (store IDs)
@@ -346,7 +362,7 @@ export function EngineCard() {
             }
 
             if (!loaded || loaded.length === 0) {
-              loaded = getStoredTimetableTasks(uid, progressionState?.displayName);
+              loaded = getStoredTimetableTasks(uid, progressionState?.displayName, undefined, progressionState?.userTrack);
             }
 
             if (loaded && loaded.length > 0) {
@@ -355,13 +371,13 @@ export function EngineCard() {
             }
           } catch (e) {
             console.warn("[EngineCard] Profile timetable fetch fallback:", e);
-            const localTasks = getStoredTimetableTasks(uid, progressionState?.displayName);
+            const localTasks = getStoredTimetableTasks(uid, progressionState?.displayName, undefined, progressionState?.userTrack);
             if (localTasks.length > 0) {
               setSchedule(localTasks);
             }
           }
         } else {
-          const localTasks = getStoredTimetableTasks(uid, progressionState?.displayName);
+          const localTasks = getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable, progressionState?.userTrack);
           if (localTasks.length > 0) {
             setSchedule(localTasks);
           }
@@ -369,26 +385,31 @@ export function EngineCard() {
         
         try {
           console.log("[EngineCard] Loading executions for user:", uid, "date:", todayStr);
+          const resetEpoch = fetchedProfileSettings?.resetEpoch || progressionState?.settings?.resetEpoch || null;
           let execs: string[] = [];
           
-          const { data: execData, error: execError } = await supabase
+          let execQuery = supabase
             .from('executions')
-            .select('task_id')
+            .select('task_id, executed_at')
             .eq('user_id', uid)
             .eq('date_string', todayStr);
+          if (resetEpoch) execQuery = execQuery.gte('executed_at', resetEpoch);
+          const { data: execData, error: execError } = await execQuery;
 
           if (execError) {
             console.error("[EngineCard] Supabase executions fetch failed:", execError);
           } else if (execData) {
-            execs = execData.map(d => String(d.task_id));
+            execs = execData.map((d: any) => String(d.task_id));
           }
 
-          const { data: compData, error: compError } = await supabase
+          let compQuery = supabase
             .from('daily_completions')
-            .select('task_id')
+            .select('task_id, completed_at')
             .eq('user_id', uid)
             .eq('date', todayStr)
             .eq('completed', true);
+          if (resetEpoch) compQuery = compQuery.gte('completed_at', resetEpoch);
+          const { data: compData, error: compError } = await compQuery;
 
           if (compError) {
             console.error("[EngineCard] Supabase daily_completions fetch failed:", compError);
@@ -453,7 +474,7 @@ export function EngineCard() {
 
       // Fallback if no uid
       if (uid === 'default') {
-        const fallbackTasks = getStoredTimetableTasks(null, progressionState?.displayName, progressionState?.settings?.timetable);
+        const fallbackTasks = getStoredTimetableTasks(null, progressionState?.displayName, progressionState?.settings?.timetable, progressionState?.userTrack);
         if (fallbackTasks.length > 0) {
           setSchedule(fallbackTasks);
         }
@@ -464,11 +485,17 @@ export function EngineCard() {
       const cloudActiveSession = fetchedProfileSettings?.activeFocusSession || progressionState?.settings?.activeFocusSession;
       const savedSessionStr = localStorage.getItem(activeSessionKey) || (!isAuthenticatedUid(uid) ? localStorage.getItem('quantum_active_session_default') : null);
       let savedSessionObj: any = null;
-      if (cloudActiveSession && cloudActiveSession.startTime) {
+      if (cloudActiveSession && cloudActiveSession.startTime && !endedSessionStartsRef.current.has(cloudActiveSession.startTime)) {
         savedSessionObj = cloudActiveSession;
+        hydratedCloudSessionStartRef.current = cloudActiveSession.startTime;
         try { localStorage.setItem(activeSessionKey, JSON.stringify(cloudActiveSession)); } catch {}
       } else if (savedSessionStr) {
-        try { savedSessionObj = JSON.parse(savedSessionStr); } catch {}
+        try {
+          const parsedSaved = JSON.parse(savedSessionStr);
+          if (parsedSaved?.startTime && !endedSessionStartsRef.current.has(parsedSaved.startTime)) {
+            savedSessionObj = parsedSaved;
+          }
+        } catch {}
       }
       if (savedSessionObj) {
         try {
@@ -476,7 +503,7 @@ export function EngineCard() {
           const sessionStartDate = savedSession.date;
           const currentTasks = schedule.length > 0
             ? schedule
-            : getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable);
+            : getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable, progressionState?.userTrack);
           const matchingTask = currentTasks.find(t =>
             String(t.id) === String(savedSession.taskId) ||
             (t.title && savedSession.taskTitle && t.title.trim().toLowerCase() === savedSession.taskTitle.trim().toLowerCase())
@@ -679,7 +706,7 @@ export function EngineCard() {
   ) => {
     const activeSchedule = schedule.length > 0
       ? schedule
-      : getStoredTimetableTasks(userId || 'default', progressionState?.displayName, progressionState?.settings?.timetable);
+      : getStoredTimetableTasks(userId || 'default', progressionState?.displayName, progressionState?.settings?.timetable, progressionState?.userTrack);
     const foundTask = activeSchedule.find(t => 
       String(t.id) === String(prevTaskId) ||
       (t.title && (savedSessionMeta?.taskTitle || sessionTaskTitleRef.current) &&
@@ -858,6 +885,7 @@ export function EngineCard() {
 
     isAutoCompletingRef.current = true;
     inFlightSessionCompletions.add(lockKey);
+    if (prevSessionStartTime) endedSessionStartsRef.current.add(prevSessionStartTime);
     // Clear active refs & session storage synchronously BEFORE any await so 1s timer & focus hooks cannot re-fire
     isSessionActiveRef.current = false;
     sessionTaskIdRef.current = null;
@@ -869,6 +897,7 @@ export function EngineCard() {
     setSessionTaskId(null);
     setSessionTaskTitle('');
     setElapsedSeconds(0);
+    setManualTaskOverride(null);
     try {
       localStorage.removeItem(`quantum_active_session_${owner}`);
       if (!isAuthenticatedUid(owner)) {
@@ -901,8 +930,8 @@ export function EngineCard() {
       const isWknd = todayDow === 0 || todayDow === 6;
       const skipBehindCheck = (isWknd && !followWeekendTimetable) || energyMode === 'survival';
 
-      // 1. Auto-complete active task if its scheduled block has ended
-      if (isSessionActiveRef.current && sessionTaskIdRef.current) {
+      // 1. Auto-complete active task ONLY if not manually started in Free Time and End Modal is not open
+      if (isSessionActiveRef.current && sessionTaskIdRef.current && !showEndModalRef.current && !manualTaskOverride) {
         const sessionTask = schedule.find(t => 
           normalizeExecutionTaskId(t.id) === normalizeExecutionTaskId(sessionTaskIdRef.current) ||
           (t.title && sessionTaskTitleRef.current && t.title.trim().toLowerCase() === sessionTaskTitleRef.current.trim().toLowerCase())
@@ -911,9 +940,13 @@ export function EngineCard() {
         if (sessionTask) {
           const tStart = (sessionTask as any).start || (sessionTask as any).timeStart;
           const tEnd = (sessionTask as any).end || (sessionTask as any).timeEnd;
-          if (tEnd && hasTaskEnded(now, tStart, tEnd)) {
-            console.log("[EngineCard] Active focus task ended. Submitting automatically:", sessionTask.title);
-            autoCompletePreviousTaskRef.current(sessionTaskIdRef.current, sessionStartTimeRef.current || new Date().toISOString(), elapsedSecondsRef.current);
+          if (tEnd && !isTimeInRange(now, tStart, tEnd) && hasTaskEnded(now, tStart, tEnd)) {
+            const sessStartMs = sessionStartTimeRef.current ? new Date(sessionStartTimeRef.current).getTime() : 0;
+            const blockEndMs = getScheduledBlockEndTimestamp(sessionStartTimeRef.current || now.toISOString(), tStart, tEnd, 45);
+            if (sessStartMs > 0 && now.getTime() >= blockEndMs) {
+              console.log("[EngineCard] Active focus task ended. Submitting automatically:", sessionTask.title);
+              autoCompletePreviousTaskRef.current(sessionTaskIdRef.current, sessionStartTimeRef.current || new Date().toISOString(), elapsedSecondsRef.current);
+            }
           }
         }
       }
@@ -948,6 +981,8 @@ export function EngineCard() {
           if (
             isSessionActiveRef.current &&
             sessionTaskIdRef.current &&
+            !showEndModalRef.current &&
+            !manualTaskOverride &&
             normalizeExecutionTaskId(current.id) !== normalizeExecutionTaskId(sessionTaskIdRef.current)
           ) {
             const isTitleDiff = !current.title || !sessionTaskTitleRef.current || current.title.trim().toLowerCase() !== sessionTaskTitleRef.current.trim().toLowerCase();
@@ -991,7 +1026,30 @@ export function EngineCard() {
 
     }, 1000);
     return () => clearInterval(timer);
-  }, [executedTaskIds, schedule, followWeekendTimetable, energyMode]);
+  }, [executedTaskIds, schedule, followWeekendTimetable, energyMode, manualTaskOverride, loading]);
+
+  // Clear Engine runtime state immediately if user triggers Clean Reset to Level 1
+  const resetEpoch = progressionState?.settings?.resetEpoch;
+  useEffect(() => {
+    if (!resetEpoch) return;
+    if (sessionStartTimeRef.current) {
+      endedSessionStartsRef.current.add(sessionStartTimeRef.current);
+    }
+    isSessionActiveRef.current = false;
+    sessionTaskIdRef.current = null;
+    sessionStartTimeRef.current = null;
+    sessionTaskTitleRef.current = '';
+    elapsedSecondsRef.current = 0;
+    setIsSessionActive(false);
+    setSessionStartTime(null);
+    setSessionTaskId(null);
+    setSessionTaskTitle('');
+    setElapsedSeconds(0);
+    setShowEndModal(false);
+    setManualTaskOverride(null);
+    setIsSkippedToday(false);
+    setExecutedTaskIds([]);
+  }, [resetEpoch]);
 
   const settingsFollow = progressionState?.settings?.followWeekendTimetable;
   useEffect(() => {
@@ -1040,7 +1098,7 @@ export function EngineCard() {
 
       const activeSchedule = schedule.length > 0
         ? schedule
-        : getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable);
+        : getStoredTimetableTasks(uid, progressionState?.displayName, progressionState?.settings?.timetable, progressionState?.userTrack);
       const matchingTask = activeSchedule.find(t =>
         String(t.id) === String(savedSession.taskId) ||
         (t.title && savedSession.taskTitle && t.title.trim().toLowerCase() === savedSession.taskTitle.trim().toLowerCase())
@@ -1060,7 +1118,7 @@ export function EngineCard() {
         ? (!isOvernight || hasTaskEnded(now, tStartStr, tEndStr) || (savedSession.startTime ? (Date.now() - new Date(savedSession.startTime).getTime()) >= 18 * 3600 * 1000 : true))
         : Boolean(tEndStr && hasTaskEnded(now, tStartStr, tEndStr));
 
-      if (hasEndedSession && savedSession.startTime) {
+      if (hasEndedSession && savedSession.startTime && !endedSessionStartsRef.current.has(savedSession.startTime)) {
         console.log("[EngineCard] Active session ended in background. Auto-completing:", savedSession.taskTitle);
         const schedDur = calculateScheduledDuration(tStartStr, tEndStr, Number((matchingTask as any)?.duration_minutes || 60));
         const blockEndMs = getScheduledBlockEndTimestamp(savedSession.startTime, tStartStr, tEndStr, schedDur);
@@ -1259,11 +1317,13 @@ export function EngineCard() {
     return () => clearInterval(interval);
   }, [activeTask, isCompleted, isSessionActive]);
 
-  // Sync cloud activeFocusSession across devices & deployments once profile finishes loading
+  // Sync cloud activeFocusSession across devices & deployments once per unique startTime (never resurrect ended sessions)
   useEffect(() => {
     if (progressionLoading || isSessionActive || isAutoCompletingRef.current) return;
     const cloudSession = progressionState?.settings?.activeFocusSession;
     if (!cloudSession || !cloudSession.startTime) return;
+    if (endedSessionStartsRef.current.has(cloudSession.startTime)) return;
+    if (hydratedCloudSessionStartRef.current === cloudSession.startTime) return;
     const todayStr = getTodayString();
     if (cloudSession.date !== todayStr) return;
 
@@ -1280,6 +1340,7 @@ export function EngineCard() {
     const tEnd = (matchedTask as any)?.end || (matchedTask as any)?.timeEnd || cloudSession.end;
     if (tEnd && hasTaskEnded(new Date(), tStart, tEnd)) return;
 
+    hydratedCloudSessionStartRef.current = cloudSession.startTime;
     const elapsed = Math.max(0, Math.floor((Date.now() - new Date(cloudSession.startTime).getTime()) / 1000));
     isSessionActiveRef.current = true;
     sessionStartTimeRef.current = cloudSession.startTime;
@@ -1297,30 +1358,43 @@ export function EngineCard() {
     } catch {}
   }, [progressionLoading, progressionState?.settings?.activeFocusSession, progressionState?.userId, schedule, isSessionActive, executedTaskIds, userId]);
 
-  const handleStartSession = () => {
+  const handleStartSession = (taskOverride?: Task | null) => {
     audio.playClick();
-    if (!activeTask) return;
+    const target = taskOverride || activeTask || nextUncompletedTask || {
+      id: `bonus-focus-${getTodayString()}`,
+      start: '00:00',
+      end: '23:59',
+      title: 'Deep Work Focus Session',
+      statusMsg: 'Bonus Discipline Focus...',
+      pillar: 'Mind',
+      task_target: 'Medium',
+    };
+    if (taskOverride || !activeTask) {
+      setManualTaskOverride(target);
+    }
     const startIso = new Date().toISOString();
     const activeUid = progressionState?.userId || userId || 'default';
     const sessionPayload = {
-      taskId: activeTask.id,
-      taskTitle: activeTask.title,
-      start: (activeTask as any).start || (activeTask as any).timeStart,
-      end: (activeTask as any).end || (activeTask as any).timeEnd,
-      pillar: (activeTask as any).pillar,
-      task_target: (activeTask as any).task_target,
+      taskId: target.id,
+      taskTitle: target.title,
+      start: (target as any).start || (target as any).timeStart,
+      end: (target as any).end || (target as any).timeEnd,
+      pillar: (target as any).pillar || 'Mind',
+      task_target: (target as any).task_target || 'Medium',
       startTime: startIso,
       date: getTodayString()
     };
+    endedSessionStartsRef.current.delete(startIso);
+    hydratedCloudSessionStartRef.current = startIso;
     isSessionActiveRef.current = true;
     sessionStartTimeRef.current = startIso;
-    sessionTaskIdRef.current = activeTask.id;
-    sessionTaskTitleRef.current = activeTask.title;
+    sessionTaskIdRef.current = target.id;
+    sessionTaskTitleRef.current = target.title;
     elapsedSecondsRef.current = 0;
 
     setSessionStartTime(startIso);
-    setSessionTaskId(activeTask.id);
-    setSessionTaskTitle(activeTask.title);
+    setSessionTaskId(target.id);
+    setSessionTaskTitle(target.title);
     setIsSessionActive(true);
     setElapsedSeconds(0);
 
@@ -1329,10 +1403,56 @@ export function EngineCard() {
     void updateProfile({ settings: { activeFocusSession: sessionPayload } });
   };
 
+  const handleDiscardSession = async () => {
+    audio.playClick();
+    const activeStart = sessionStartTimeRef.current || sessionStartTime;
+    if (activeStart) endedSessionStartsRef.current.add(activeStart);
+    const activeUid = progressionState?.userId || userId || 'default';
+    isSessionActiveRef.current = false;
+    sessionTaskIdRef.current = null;
+    sessionStartTimeRef.current = null;
+    sessionTaskTitleRef.current = '';
+    elapsedSecondsRef.current = 0;
+    setIsSessionActive(false);
+    setSessionStartTime(null);
+    setSessionTaskId(null);
+    setSessionTaskTitle('');
+    setElapsedSeconds(0);
+    setShowEndModal(false);
+    setManualTaskOverride(null);
+    setEndReason('');
+    setEndError('');
+    try {
+      localStorage.removeItem(`quantum_active_session_${activeUid}`);
+      if (!isAuthenticatedUid(activeUid)) localStorage.removeItem('quantum_active_session_default');
+      await updateProfile({ settings: { activeFocusSession: null } });
+    } catch {}
+    toast('Focus timer cancelled.');
+  };
+
   const handleComplete = async () => {
-    if (!activeTask) return;
-    if (endReason.trim().length < 5) {
-      setEndError('A valid reason (minimum 5 characters) is required to log the session.');
+    const resolvedFromSchedule = schedule.find(t =>
+      (sessionTaskIdRef.current && normalizeExecutionTaskId(t.id) === normalizeExecutionTaskId(sessionTaskIdRef.current)) ||
+      (sessionTaskTitleRef.current && t.title && t.title.trim().toLowerCase() === sessionTaskTitleRef.current.trim().toLowerCase())
+    );
+    const targetTask: Task | null =
+      activeTask ||
+      manualTaskOverride ||
+      resolvedFromSchedule ||
+      (sessionTaskIdRef.current || sessionTaskId
+        ? ({
+            id: sessionTaskIdRef.current || sessionTaskId,
+            title: sessionTaskTitleRef.current || sessionTaskTitle || 'Focus Session',
+            start: '00:00',
+            end: '23:59',
+            pillar: 'Mind',
+            task_target: 'Medium',
+          } as Task)
+        : null);
+
+    if (!targetTask) return;
+    if (endReason.trim().length < 3) {
+      setEndError('Please enter at least 3 characters or tap a quick summary pill above.');
       return;
     }
 
@@ -1343,11 +1463,12 @@ export function EngineCard() {
     }
 
     const todayStr = getTodayString();
-    const activeStartIso = sessionStartTime || new Date().toISOString();
-    const lockKey = `${activeUid}:${normalizeExecutionTaskId(activeTask.id)}:${activeStartIso}`;
+    const activeStartIso = sessionStartTime || sessionStartTimeRef.current || new Date().toISOString();
+    const lockKey = `${activeUid}:${normalizeExecutionTaskId(targetTask.id)}:${activeStartIso}`;
     if (isAutoCompletingRef.current || inFlightSessionCompletions.has(lockKey)) return;
     isAutoCompletingRef.current = true;
     inFlightSessionCompletions.add(lockKey);
+    endedSessionStartsRef.current.add(activeStartIso);
 
     isSessionActiveRef.current = false;
     sessionTaskIdRef.current = null;
@@ -1355,26 +1476,35 @@ export function EngineCard() {
     sessionTaskTitleRef.current = '';
     elapsedSecondsRef.current = 0;
 
+    setIsSessionActive(false);
+    setSessionStartTime(null);
+    setSessionTaskId(null);
+    setSessionTaskTitle('');
+    setElapsedSeconds(0);
+    setShowEndModal(false);
+    setManualTaskOverride(null);
+
     // Clear active session immediately to block concurrent timer/focus auto-complete races
     const activeSessionKey = `quantum_active_session_${activeUid}`;
     localStorage.removeItem(activeSessionKey);
     if (!isAuthenticatedUid(activeUid)) {
       localStorage.removeItem('quantum_active_session_default');
     }
-    void updateProfile({ settings: { activeFocusSession: null } });
 
     try {
+      await updateProfile({ settings: { activeFocusSession: null } });
+
       // 1. Base assigned XP for task target
       let maxAssignedXp = 60;
-      const tTarget = (activeTask as any).task_target;
+      const tTarget = (targetTask as any).task_target;
       if (tTarget === 'High') maxAssignedXp = 100;
       else if (tTarget === 'Medium') maxAssignedXp = 60;
       else if (tTarget === 'Low') maxAssignedXp = 40;
 
       // Calculate duration in minutes
-      const tStart = (activeTask as any).start || (activeTask as any).timeStart;
-      const tEnd = (activeTask as any).end || (activeTask as any).timeEnd;
-      const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((activeTask as any).duration_minutes || (activeTask as any).duration || 45));
+      const tStart = (targetTask as any).start || (targetTask as any).timeStart;
+      const tEnd = (targetTask as any).end || (targetTask as any).timeEnd;
+      const scheduledDuration = calculateScheduledDuration(tStart, tEnd, Number((targetTask as any).duration_minutes || (targetTask as any).duration || 45));
       const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
 
       const todayDow = new Date().getDay();
@@ -1391,9 +1521,9 @@ export function EngineCard() {
 
       // 2. Claim Timetable XP (Proportional Base Task + optional Weekend 2x)
       const { awarded, xpEarned } = await claimTimetableTaskXp(
-        String(activeTask.id),
-        (activeTask as any).pillar || 'Mind',
-        `Routine Task: ${activeTask.title}`,
+        String(targetTask.id),
+        (targetTask as any).pillar || 'Mind',
+        `Routine Task: ${targetTask.title}`,
         claimInputXp
       );
 
@@ -1409,19 +1539,19 @@ export function EngineCard() {
 
         notifier.send(
           "Protocol Completed",
-          `+${xpEarned} XP earned for ${activeTask.title}! (${parts.join(' | ')})`,
+          `+${xpEarned} XP earned for ${targetTask.title}! (${parts.join(' | ')})`,
           { tag: 'task-complete', playSound: true, vibrate: true }
         );
       }
 
       // 3. Log detailed session safely without overwriting settings
       const logEntry = {
-        id: buildExecutionLogId('block', activeTask.id, todayStr, activeStartIso),
-        task_id: String(activeTask.id),
-        title: activeTask.title,
-        pillar: (activeTask as any).pillar || 'Mind',
-        scheduled_start: activeTask.start,
-        scheduled_end: activeTask.end,
+        id: buildExecutionLogId('block', targetTask.id, todayStr, activeStartIso),
+        task_id: String(targetTask.id),
+        title: targetTask.title,
+        pillar: (targetTask as any).pillar || 'Mind',
+        scheduled_start: targetTask.start,
+        scheduled_end: targetTask.end,
         scheduled_duration: scheduledDuration,
         started_at: activeStartIso,
         ended_at: new Date().toISOString(),
@@ -1435,11 +1565,11 @@ export function EngineCard() {
       };
 
       await appendExecutionLog(logEntry);
-      await syncCompletionArtifacts(activeTask, activeUid, todayStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
+      await syncCompletionArtifacts(targetTask, activeUid, todayStr, todayStr, durationSpent, awarded ? xpEarned : 0, true);
 
       // Mirror completion strictly to authenticated user's local storage keys
       try {
-        const stringId = String(activeTask.id);
+        const stringId = String(targetTask.id);
         const normId = normalizeExecutionTaskId(stringId);
         const extraOwners = isAuthenticatedUid(activeUid)
           ? [activeUid]
@@ -1457,7 +1587,7 @@ export function EngineCard() {
           const compKey = `quantum_daily_completions_${owner}_${todayStr}`;
           const compRaw = localStorage.getItem(compKey);
           const compList: string[] = compRaw ? JSON.parse(compRaw) : [];
-          for (const idVal of [stringId, `tb-${normId}`, normId, activeTask.title]) {
+          for (const idVal of [stringId, `tb-${normId}`, normId, targetTask.title]) {
             if (idVal && !compList.map(String).includes(String(idVal))) compList.push(String(idVal));
           }
           localStorage.setItem(compKey, JSON.stringify(compList));
@@ -1466,19 +1596,13 @@ export function EngineCard() {
         window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
       } catch {}
 
-      setIsSessionActive(false);
-      setSessionStartTime(null);
-      setSessionTaskId(null);
-      setSessionTaskTitle('');
-      setElapsedSeconds(0);
-      setShowEndModal(false);
       setEndReason('');
       setEndError('');
 
       // Supabase Sync
       if (supabase && activeUid !== 'default') {
         const payload: any = {
-          task_id: String(activeTask.id),
+          task_id: String(targetTask.id),
           date_string: todayStr,
           user_id: activeUid
         };
@@ -1487,12 +1611,12 @@ export function EngineCard() {
           console.error("[EngineCard] Supabase executions sync failed:", execErr);
         }
 
-        // Sync to daily_completions too so it shows done on TimetableHub!
+        // Sync to daily_completions too
         try {
           const { error: compErr } = await supabase.from('daily_completions').upsert([{
             user_id: activeUid,
             date: todayStr,
-            task_id: String(activeTask.id),
+            task_id: String(targetTask.id),
             completed: true,
             completed_at: new Date().toISOString()
           }], { onConflict: 'user_id,date,task_id' });
@@ -1647,11 +1771,6 @@ export function EngineCard() {
     );
   }
 
-  const tStart = activeTask ? ((activeTask as any).start || (activeTask as any).timeStart) : '00:00';
-  const tEnd = activeTask ? ((activeTask as any).end || (activeTask as any).timeEnd) : '00:00';
-  const scheduledDuration = activeTask ? calculateScheduledDuration(tStart, tEnd, Number((activeTask as any).duration_minutes || (activeTask as any).duration || 45)) : 30;
-  const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
-
   const nextTask = (() => {
     const now = currentTime;
     const todayDow = now.getDay();
@@ -1667,6 +1786,35 @@ export function EngineCard() {
     return next || sorted[0];
   })();
 
+  const nextUncompletedTask = (() => {
+    const now = currentTime;
+    const todayDow = now.getDay();
+    const todayTasks = schedule.filter(t => {
+      const tDow = (t as any).dayOfWeek !== undefined ? (t as any).dayOfWeek : (t as any).day_of_week;
+      return tDow === undefined || tDow === null || tDow === -1 || tDow === todayDow;
+    });
+    const pending = todayTasks.filter(t => {
+      const sId = String(t.id);
+      return !executedTaskIds.some(id =>
+        String(id) === sId ||
+        normalizeExecutionTaskId(String(id)) === normalizeExecutionTaskId(sId) ||
+        normalizeExecutionTitle(String(id)) === normalizeExecutionTitle(t.title)
+      ) && !activeExecLogsToday.some((l: any) =>
+        normalizeExecutionTaskId(l.task_id) === normalizeExecutionTaskId(sId) ||
+        (l.title && normalizeExecutionTitle(l.title) === normalizeExecutionTitle(t.title))
+      );
+    });
+    if (pending.length === 0) return null;
+    pending.sort((a, b) => parseTime(a.start || (a as any).timeStart).getTime() - parseTime(b.start || (b as any).timeStart).getTime());
+    return pending.find(t => parseTime(t.start || (t as any).timeStart) >= now) || pending[0];
+  })();
+
+  const displayActiveTask = activeTask || (isSessionActive ? (manualTaskOverride || ({ id: sessionTaskId, title: sessionTaskTitle || 'Focus Session', start: '00:00', end: '23:59' } as Task)) : null);
+  const tStart = displayActiveTask ? ((displayActiveTask as any).start || (displayActiveTask as any).timeStart) : '00:00';
+  const tEnd = displayActiveTask ? ((displayActiveTask as any).end || (displayActiveTask as any).timeEnd) : '00:00';
+  const scheduledDuration = displayActiveTask ? calculateScheduledDuration(tStart, tEnd, Number((displayActiveTask as any).duration_minutes || (displayActiveTask as any).duration || 45)) : 45;
+  const durationSpent = Math.max(1, Math.min(scheduledDuration, Math.round(elapsedSeconds / 60)));
+
   const progress = isSessionActive 
     ? Math.min(100, (elapsedSeconds / (scheduledDuration * 60)) * 100)
     : 0;
@@ -1678,8 +1826,8 @@ export function EngineCard() {
       : 'Awaiting next sequence...';
   
   let baseXp = 60;
-  if (activeTask) {
-    const tTarget = (activeTask as any).task_target;
+  if (displayActiveTask) {
+    const tTarget = (displayActiveTask as any).task_target;
     if (tTarget === 'High') baseXp = 100;
     else if (tTarget === 'Medium') baseXp = 60;
     else if (tTarget === 'Low') baseXp = 40;
@@ -1846,7 +1994,7 @@ export function EngineCard() {
           <div className="flex flex-col mb-2 md:mb-4">
             <div className="flex justify-between items-start mb-1 md:mb-2">
               <span className="text-[10px] md:text-sm font-medium text-textMuted">
-                Status: <span className="text-textMain">{activeTask ? ((activeTask as any).statusMsg || 'Active...') : (nextTask ? 'Recovery Mode' : 'Finished')}</span>
+                Status: <span className="text-textMain">{displayActiveTask ? ((displayActiveTask as any).statusMsg || (isSessionActive ? 'Timer Active...' : 'Active...')) : (nextTask ? 'Recovery Mode' : 'Finished')}</span>
               </span>
               <div className="font-mono text-xl md:text-3xl font-bold text-primary tracking-wider">
                 {currentTime.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' })}
@@ -1854,11 +2002,11 @@ export function EngineCard() {
             </div>
             <div className="flex items-center gap-3 mb-1 flex-wrap">
               <h3 className="text-lg md:text-2xl font-bold text-textMain line-clamp-1">
-                {activeTask ? activeTask.title : (nextTask ? 'Free Time' : 'All Tasks Completed')}
+                {displayActiveTask ? displayActiveTask.title : (nextTask ? 'Free Time' : 'All Tasks Completed')}
               </h3>
-              {activeTask && (
+              {displayActiveTask && (
                 <span className="text-[10px] md:text-xs font-mono font-black text-primary px-2.5 py-0.5 bg-primary/10 border border-primary/25 rounded-lg shrink-0">
-                  {activeTask.start} - {activeTask.end}
+                  {displayActiveTask.start} - {displayActiveTask.end}
                 </span>
               )}
             </div>
@@ -1911,6 +2059,7 @@ export function EngineCard() {
                   onClick={() => {
                     audio.playClick();
                     setEndReason('');
+                    setEndError('');
                     setEndStatus('completed');
                     setShowEndModal(true);
                   }}
@@ -1918,23 +2067,27 @@ export function EngineCard() {
                 >
                   End Session
                 </button>
-              ) : activeTask ? (
+              ) : activeTask && !isCompleted ? (
                 <button
-                  onClick={handleStartSession}
-                  disabled={isCompleted}
-                  className={`py-2 px-4 md:py-3 md:px-6 text-xs md:text-base rounded-xl font-black uppercase tracking-widest transition-all ${isCompleted
-                    ? 'bg-surfaceHighlight text-textMuted border border-white/5 cursor-not-allowed'
-                    : 'bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 animate-[pulse_2s_infinite]'
-                    }`}
+                  onClick={() => handleStartSession(activeTask)}
+                  className="py-2 px-4 md:py-3 md:px-6 text-xs md:text-base rounded-xl font-black uppercase tracking-widest transition-all bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 animate-[pulse_2s_infinite]"
                 >
-                  {isCompleted ? 'Done' : 'Start Focus'}
+                  Start Focus
+                </button>
+              ) : nextUncompletedTask ? (
+                <button
+                  onClick={() => handleStartSession(nextUncompletedTask)}
+                  className="py-2 px-4 md:py-3 md:px-5 text-xs md:text-sm rounded-xl font-black uppercase tracking-wider transition-all bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30"
+                  title={`Start ${nextUncompletedTask.title} early`}
+                >
+                  Start Next
                 </button>
               ) : (
                 <button
-                  disabled
-                  className="py-2 px-4 md:py-3 md:px-6 text-xs md:text-base rounded-xl font-black uppercase tracking-widest transition-all bg-surfaceHighlight text-textMuted border border-white/5 cursor-not-allowed"
+                  onClick={() => handleStartSession(null)}
+                  className="py-2 px-4 md:py-3 md:px-5 text-xs md:text-sm rounded-xl font-black uppercase tracking-wider transition-all bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25"
                 >
-                  Locked
+                  Free Focus
                 </button>
               )}
 
@@ -2076,7 +2229,7 @@ export function EngineCard() {
                 <div className="p-3 bg-surfaceHighlight/50 border border-border rounded-xl space-y-1">
                   <div className="flex justify-between text-xs">
                     <span className="text-textMuted">Task:</span>
-                    <span className="font-bold text-textMain">{activeTask?.title}</span>
+                    <span className="font-bold text-textMain">{displayActiveTask?.title || sessionTaskTitle || 'Focus Session'}</span>
                   </div>
                   <div className="flex justify-between text-xs">
                     <span className="text-textMuted">Scheduled Time:</span>
@@ -2100,21 +2253,53 @@ export function EngineCard() {
                 {/* Reason justification */}
                 <div>
                   <label className="block text-[10px] font-black uppercase text-textMuted tracking-wider mb-1">Session Summary / Reason</label>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {[
+                      'Completed scheduled block cleanly',
+                      'Finished focus sprint early',
+                      'Stepped away / urgent priority',
+                    ].map(chip => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => {
+                          setEndReason(chip);
+                          setEndError('');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white/5 hover:bg-primary/20 border border-white/10 text-[10px] font-bold text-textMuted hover:text-primary transition-colors"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
                   <textarea
                     value={endReason}
-                    onChange={(e) => setEndReason(e.target.value)}
+                    onChange={(e) => {
+                      setEndReason(e.target.value);
+                      if (endError) setEndError('');
+                    }}
                     className="w-full bg-background border border-border rounded-xl p-3 text-xs text-textMain focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all resize-none h-20 placeholder:text-white/10"
-                    placeholder="Provide details on what you achieved or why you had to leave..."
+                    placeholder="Provide details on what you achieved or why you ended..."
                   />
-                  <p className="text-[9px] text-textMuted uppercase mt-1">Minimum 5 characters required.</p>
+                  <p className="text-[9px] text-textMuted uppercase mt-1">Minimum 3 characters required (or click a quick chip above).</p>
                 </div>
 
-                <button
-                  onClick={handleComplete}
-                  className="w-full py-3 bg-primary/20 text-primary hover:bg-primary hover:text-white border border-primary/50 rounded-xl text-xs font-black uppercase tracking-widest transition-all mt-2"
-                >
-                  Terminate & Sync Session
-                </button>
+                <div className="flex gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={handleDiscardSession}
+                    className="px-4 py-3 bg-white/5 hover:bg-red-500/15 text-textMuted hover:text-red-400 border border-white/10 rounded-xl text-xs font-bold uppercase transition-all"
+                    title="Cancel timer without logging XP"
+                  >
+                    Discard
+                  </button>
+                  <button
+                    onClick={handleComplete}
+                    className="flex-1 py-3 bg-primary/20 text-primary hover:bg-primary hover:text-white border border-primary/50 rounded-xl text-xs font-black uppercase tracking-widest transition-all"
+                  >
+                    Terminate &amp; Sync Session
+                  </button>
+                </div>
               </div>
             </motion.div>
           </div>

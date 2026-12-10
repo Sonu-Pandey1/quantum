@@ -157,6 +157,25 @@ async function fetchProfile(userId: string) {
   }
 }
 
+function isOnOrAfterResetEpoch(
+  ts?: string | null,
+  dateStr?: string | null,
+  resetEpoch?: string | null
+): boolean {
+  if (!resetEpoch) return true;
+  const resetMs = Date.parse(resetEpoch);
+  if (isNaN(resetMs)) return true;
+  if (ts) {
+    const rowMs = Date.parse(ts);
+    if (!isNaN(rowMs)) return rowMs >= resetMs;
+  }
+  if (dateStr) {
+    const resetDate = getLocalDateString(new Date(resetMs));
+    return String(dateStr).slice(0, 10) >= resetDate;
+  }
+  return false;
+}
+
 export function ProgressionProvider({ children }: { children: ReactNode }) {
   const [pillarXp, setPillarXp] = useState<Record<Pillar, number>>(EMPTY_PILLAR_XP);
   const [totalXp, setTotalXp] = useState(0);
@@ -324,19 +343,36 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
         const localBuffs = JSON.parse(localStorage.getItem(`quantum_buffs_${user.id}`) || '[]');
         const rawDbSettings = (profile as any).settings || {};
-        // Merge & deduplicate any existing 3x duplicates or un-synced local execution logs
+        const resetEpoch: string | null = rawDbSettings.resetEpoch || null;
+        // Merge & deduplicate execution logs strictly post-resetEpoch so reset accounts never resurrect pre-reset history
         let localSettings: any = {};
         try {
           const lRaw = localStorage.getItem(`quantum_profile_settings_${user.id}`);
           if (lRaw) localSettings = JSON.parse(lRaw);
         } catch {}
-        const rawDbLogs = Array.isArray(rawDbSettings.execution_logs) ? rawDbSettings.execution_logs : [];
-        const mergedLogs = mergeExecutionLogs(rawDbLogs, localSettings.execution_logs || []);
+        const rawDbLogs = (Array.isArray(rawDbSettings.execution_logs) ? rawDbSettings.execution_logs : []).filter((e: any) =>
+          isOnOrAfterResetEpoch(e?.ended_at || e?.started_at, e?.date, resetEpoch)
+        );
+        const filteredLocalLogs = (Array.isArray(localSettings.execution_logs) ? localSettings.execution_logs : []).filter((e: any) =>
+          isOnOrAfterResetEpoch(e?.ended_at || e?.started_at, e?.date, resetEpoch)
+        );
+        const mergedLogs = resetEpoch && dbTotalXp === 0
+          ? rawDbLogs
+          : mergeExecutionLogs(rawDbLogs, filteredLocalLogs);
         const dbSettings = {
           ...rawDbSettings,
           execution_logs: mergedLogs,
         };
         try {
+          if (resetEpoch && dbTotalXp === 0) {
+            const progSnap = JSON.stringify({
+              totalXp: 0,
+              pillarXp: EMPTY_PILLAR_XP,
+              streakCount: dbStreak,
+              lastActivityDate: dbLastAct,
+            });
+            localStorage.setItem(`quantum_progression_${user.id}`, progSnap);
+          }
           localStorage.setItem(`quantum_profile_settings_${user.id}`, JSON.stringify(dbSettings));
         } catch {}
         // Permanently repair duplicated execution_logs in Supabase when cleanup collapses entries
@@ -434,34 +470,39 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         // AND remote activity_logs so active users across any device are NEVER falsely penalized.
         const todayStr = getLocalDateString();
         const candidateDates: string[] = [];
-        if (dbLastAct && /^\d{4}-\d{2}-\d{2}$/.test(dbLastAct)) candidateDates.push(dbLastAct);
-        if (dbSettings?.lastXpActivityDate && /^\d{4}-\d{2}-\d{2}$/.test(dbSettings.lastXpActivityDate)) {
-          candidateDates.push(dbSettings.lastXpActivityDate);
-        }
-        if (Array.isArray(dbSettings?.execution_logs)) {
-          for (const entry of dbSettings.execution_logs) {
-            if (entry && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || ''))) {
-              if ((Number(entry.xp_earned) || 0) > 0 || entry.status === 'completed') {
-                candidateDates.push(String(entry.date));
+        if (dbTotalXp > 0) {
+          if (dbLastAct && /^\d{4}-\d{2}-\d{2}$/.test(dbLastAct) && isOnOrAfterResetEpoch(null, dbLastAct, resetEpoch)) {
+            candidateDates.push(dbLastAct);
+          }
+          if (dbSettings?.lastXpActivityDate && /^\d{4}-\d{2}-\d{2}$/.test(dbSettings.lastXpActivityDate) && isOnOrAfterResetEpoch(null, dbSettings.lastXpActivityDate, resetEpoch)) {
+            candidateDates.push(dbSettings.lastXpActivityDate);
+          }
+          if (Array.isArray(dbSettings?.execution_logs)) {
+            for (const entry of dbSettings.execution_logs) {
+              if (entry && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || '')) && isOnOrAfterResetEpoch(entry.ended_at || entry.started_at, entry.date, resetEpoch)) {
+                if ((Number(entry.xp_earned) || 0) > 0 || entry.status === 'completed') {
+                  candidateDates.push(String(entry.date));
+                }
               }
             }
           }
-        }
-        if (supabase && user.id) {
-          try {
-            const { data: latestActRow } = await supabase
-              .from('activity_logs')
-              .select('created_at')
-              .eq('user_id', user.id)
-              .gt('xp_earned', 0)
-              .order('created_at', { ascending: false })
-              .limit(1)
-              .maybeSingle();
-            if (latestActRow?.created_at) {
-              const latestActDate = getLocalDateString(new Date(latestActRow.created_at));
-              if (/^\d{4}-\d{2}-\d{2}$/.test(latestActDate)) candidateDates.push(latestActDate);
-            }
-          } catch {}
+          if (supabase && user.id) {
+            try {
+              let actQ = supabase
+                .from('activity_logs')
+                .select('created_at')
+                .eq('user_id', user.id)
+                .gt('xp_earned', 0)
+                .order('created_at', { ascending: false })
+                .limit(1);
+              if (resetEpoch) actQ = actQ.gte('created_at', resetEpoch);
+              const { data: latestActRow } = await actQ.maybeSingle();
+              if (latestActRow?.created_at) {
+                const latestActDate = getLocalDateString(new Date(latestActRow.created_at));
+                if (/^\d{4}-\d{2}-\d{2}$/.test(latestActDate)) candidateDates.push(latestActDate);
+              }
+            } catch {}
+          }
         }
         candidateDates.sort();
         const effectiveLastAct = candidateDates.length > 0 ? candidateDates[candidateDates.length - 1] : null;
@@ -993,8 +1034,14 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
         } catch {}
       }
 
-      const refLogs = Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : [];
-      const mergedLogs = dedupeExecutionLogs([...existingLocalLogs, ...refLogs, logEntry]);
+      const curResetEpoch: string | null = settingsRef.current?.resetEpoch || null;
+      const filteredExisting = existingLocalLogs.filter((l: any) =>
+        isOnOrAfterResetEpoch(l?.ended_at || l?.started_at, l?.date, curResetEpoch)
+      );
+      const refLogs = (Array.isArray(settingsRef.current?.execution_logs) ? settingsRef.current.execution_logs : []).filter((l: any) =>
+        isOnOrAfterResetEpoch(l?.ended_at || l?.started_at, l?.date, curResetEpoch)
+      );
+      const mergedLogs = dedupeExecutionLogs([...filteredExisting, ...refLogs, logEntry]);
 
       const mergedSettings = {
         ...(settingsRef.current || {}),
@@ -1129,6 +1176,7 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
   }, [addXp]);
 
   const resetProgression = useCallback(async () => {
+    const resetEpochIso = new Date().toISOString();
     setPillarXp(EMPTY_PILLAR_XP);
     setTotalXp(0);
     setStreakCount(0);
@@ -1137,16 +1185,28 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     setTimetableXpClaims({});
     setEarnedBadgeIds([]);
 
-    const cleanSettings = {
-      timetable: settingsRef.current.timetable || [],
-      habits: settingsRef.current.habits || [],
-      roadmap: settingsRef.current.roadmap || [],
-      todos: settingsRef.current.todos || [],
-      weightGoal: settingsRef.current.weightGoal,
-      sapTarget: settingsRef.current.sapTarget,
-      sundayRest: settingsRef.current.sundayRest,
-      theme: settingsRef.current.theme || 'quantum',
-      followWeekendTimetable: settingsRef.current.followWeekendTimetable !== undefined ? settingsRef.current.followWeekendTimetable : true
+    const prevSettings = settingsRef.current || {};
+    const cleanSettings: Record<string, any> = {
+      userTrack: prevSettings.userTrack || 'developer',
+      ariseProfile: prevSettings.ariseProfile,
+      ariseExcludedExercises: prevSettings.ariseExcludedExercises,
+      ariseCustomPrograms: prevSettings.ariseCustomPrograms,
+      currencySymbol: prevSettings.currencySymbol || '₹',
+      timetable: prevSettings.timetable || [],
+      habits: prevSettings.habits || [],
+      roadmap: prevSettings.roadmap || [],
+      todos: prevSettings.todos || [],
+      weightGoal: prevSettings.weightGoal,
+      sapTarget: prevSettings.sapTarget,
+      sundayRest: prevSettings.sundayRest,
+      theme: prevSettings.theme || 'quantum',
+      followWeekendTimetable: prevSettings.followWeekendTimetable !== undefined ? prevSettings.followWeekendTimetable : true,
+      execution_logs: [],
+      timetableXpClaims: {},
+      habitLogs: {},
+      xpLocks: {},
+      activeFocusSession: null,
+      resetEpoch: resetEpochIso,
     };
     setSettings(cleanSettings);
 
@@ -1166,17 +1226,41 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(`quantum_badges_${uid}`, JSON.stringify([]));
       localStorage.setItem(`quantum_xp_claims_${uid}`, JSON.stringify({}));
       localStorage.setItem(`quantum_theme_${uid}`, cleanSettings.theme);
+      localStorage.setItem(`quantum_profile_settings_${uid}`, JSON.stringify(cleanSettings));
       localStorage.removeItem(`quantum_progression_${uid}`);
       localStorage.removeItem(`quantum_local_activity_${uid}`);
       localStorage.removeItem(`quantum_pulse_logs_${uid}`);
       localStorage.removeItem(`quantum_pulse_xplocks_${uid}`);
+      localStorage.removeItem(`quantum_pulse_timeline_completions_${uid}`);
+      localStorage.removeItem(`quantum_habit_logs_${uid}`);
+      localStorage.removeItem(`quantum_health_ledger_${uid}`);
+      localStorage.removeItem('quantum_offline_mutation_queue');
       notifier.clearHistory();
       
       localStorage.removeItem(`quantum_active_session_${uid}`);
       const todayStr = format(new Date(), 'yyyy-MM-dd');
       localStorage.removeItem(`quantum_exec_${uid}_${todayStr}`);
+      localStorage.removeItem(`quantum_daily_completions_${uid}_${todayStr}`);
+      // Purge all dated completion/exec/arise/bio keys for this uid
+      try {
+        const toRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (
+            k.startsWith(`quantum_exec_${uid}_`) ||
+            k.startsWith(`quantum_daily_completions_${uid}_`) ||
+            k.startsWith(`quantum_arise_daily_${uid}_`) ||
+            k.startsWith(`quantum_pulse_bio_${uid}_`)
+          ) {
+            toRemove.push(k);
+          }
+        }
+        toRemove.forEach(k => localStorage.removeItem(k));
+      } catch {}
       localStorage.setItem(`quantum_skips_${uid}`, JSON.stringify([]));
       localStorage.setItem(`quantum_comms_${uid}`, JSON.stringify([]));
+      localStorage.setItem(`quantum_bio_missions_${uid}`, JSON.stringify([]));
       localStorage.setItem(`quantum_bio_missions_${displayName || 'Agent'}`, JSON.stringify([]));
       localStorage.setItem(`quantum_logic_problems_${uid}`, JSON.stringify([]));
       localStorage.setItem(`quantum_dynamic_quests_${uid}`, JSON.stringify([]));
@@ -1185,6 +1269,10 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
 
     if (uid && supabase && uid !== 'default') {
       try {
+        try {
+          await supabase.rpc('reset_user_to_level_one', { p_user_id: uid, p_reset_streak: true });
+        } catch {}
+
         await Promise.all([
           supabase.from('activity_logs').delete().eq('user_id', uid),
           supabase.from('daily_activity').delete().eq('user_id', uid),
@@ -1212,6 +1300,13 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
       }
     } else {
       toast.success("Progression matrix reset locally.");
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('quantum_execution_logs_updated', { detail: [] }));
+      window.dispatchEvent(new CustomEvent('quantum_config_updated'));
+      window.dispatchEvent(new CustomEvent('quantum_timetable_updated'));
+      window.dispatchEvent(new CustomEvent('quantum_daily_target_updated'));
     }
   }, [displayName]);
 
@@ -1524,27 +1619,43 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           supabase.from('timetable_tasks').select('id, day_of_week, is_weekend').eq('user_id', userId),
         ]);
 
-        const dbBonuses: any[] = Array.isArray(bonusRes.data) ? bonusRes.data : [];
-        const dbExecs: any[] = Array.isArray(execsRes.data) ? execsRes.data : [];
-        const dbLogic: any[] = Array.isArray(logicRes.data) ? logicRes.data : [];
-        const dbDailyAct: any[] = Array.isArray(dailyActRes.data) ? dailyActRes.data : [];
-        const dbCompletions: any[] = Array.isArray(completionsRes.data) ? completionsRes.data : [];
-        const dbHabitLogs: any[] = Array.isArray(habitLogsRes.data) ? habitLogsRes.data : [];
+        const resetEpoch: string | null = profRes.data?.settings?.resetEpoch || settingsRef.current?.resetEpoch || null;
+        const dbBonuses: any[] = (Array.isArray(bonusRes.data) ? bonusRes.data : []).filter((b: any) =>
+          isOnOrAfterResetEpoch(b?.created_at, b?.date, resetEpoch)
+        );
+        const dbExecs: any[] = (Array.isArray(execsRes.data) ? execsRes.data : []).filter((ex: any) =>
+          isOnOrAfterResetEpoch(ex?.executed_at, ex?.date_string, resetEpoch)
+        );
+        const dbLogic: any[] = (Array.isArray(logicRes.data) ? logicRes.data : []).filter((l: any) =>
+          isOnOrAfterResetEpoch(l?.created_at, null, resetEpoch)
+        );
+        const dbDailyAct: any[] = (Array.isArray(dailyActRes.data) ? dailyActRes.data : []).filter((d: any) =>
+          isOnOrAfterResetEpoch(null, d?.date, resetEpoch)
+        );
+        const dbCompletions: any[] = (Array.isArray(completionsRes.data) ? completionsRes.data : []).filter((c: any) =>
+          isOnOrAfterResetEpoch(null, c?.date, resetEpoch)
+        );
+        const dbHabitLogs: any[] = (Array.isArray(habitLogsRes.data) ? habitLogsRes.data : []).filter((h: any) =>
+          isOnOrAfterResetEpoch(null, h?.completed_date, resetEpoch)
+        );
         const dbHabits: any[] = Array.isArray(habitsRes.data) ? habitsRes.data : [];
         const dbTimetableRows: any[] = Array.isArray(timetableRes.data) ? timetableRes.data : [];
+        const filteredDbLogs = dbLogs.filter((l: any) => isOnOrAfterResetEpoch(l?.created_at, null, resetEpoch));
         const timetableList: any[] = Array.isArray(profRes.data?.settings?.timetable)
           ? profRes.data.settings.timetable
           : (Array.isArray(settingsRef.current?.timetable) ? settingsRef.current.timetable : dbTimetableRows);
-        const execLogsFromSettings: any[] = Array.isArray(profRes.data?.settings?.execution_logs)
+        const execLogsFromSettings: any[] = (Array.isArray(profRes.data?.settings?.execution_logs)
           ? dedupeExecutionLogs(profRes.data.settings.execution_logs)
-          : dedupeExecutionLogs(settingsRef.current?.execution_logs || []);
+          : dedupeExecutionLogs(settingsRef.current?.execution_logs || [])).filter((e: any) =>
+            isOnOrAfterResetEpoch(e?.ended_at || e?.started_at, e?.date, resetEpoch)
+          );
 
         const missingLogInserts: any[] = [];
         const hasLogMatch = (dateStr: string, keyword: string, exactXp?: number) => {
           const lowerKey = keyword.toLowerCase().trim();
           const prevDay = shiftDateString(dateStr, -1);
           const nextDay = shiftDateString(dateStr, 1);
-          return dbLogs.some(l => {
+          return filteredDbLogs.some(l => {
             const logDate = l.created_at ? getLocalDateString(new Date(l.created_at)) : '';
             if (logDate !== dateStr && logDate !== prevDay && logDate !== nextDay) return false;
             const actionLower = String(l.action_type || '').toLowerCase();
@@ -1636,7 +1747,8 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        if (missingLogInserts.length > 0) {
+        // Never insert unsolicited [Audit Backfill] rows during silent sync; only insert missing markers on explicit manual audit when post-reset rows exist
+        if (!silent && missingLogInserts.length > 0 && filteredDbLogs.length > 0) {
           const { error: backfillErr } = await supabase.from('activity_logs').insert(missingLogInserts);
           if (backfillErr) {
             console.warn('[Reconcile] backfill insert error:', backfillErr.message);
@@ -1653,10 +1765,8 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        // 4. Reconcile profiles.total_xp & pillar_xp against net sum(activity_logs.xp_earned)
-        // IMPORTANT: Never clamp negative deduction pillars UP before summing, otherwise legitimate deductions
-        // (e.g. -142 XP) create phantom "+142 XP recovered" loops on every reload!
-        const allLogs = [...dbLogs, ...missingLogInserts];
+        // 4. Reconcile profiles.total_xp & pillar_xp strictly against post-resetEpoch activity_logs.xp_earned
+        const allLogs = [...filteredDbLogs, ...(!silent && filteredDbLogs.length > 0 ? missingLogInserts : [])];
         const ALL_P: Pillar[] = ['Study', 'Health', 'Finance', 'Mind', 'Comms'];
         const ledgerByPillar: Record<Pillar, number> = { Study: 0, Health: 0, Finance: 0, Mind: 0, Comms: 0 };
         for (const row of allLogs) {
@@ -2032,13 +2142,9 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
     });
   }, [runXpWriteSerialized]);
 
-  const hasAutoReconciledRef = useRef(false);
-  useEffect(() => {
-    if (!loading && supabase && userIdRef.current && !hasAutoReconciledRef.current) {
-      hasAutoReconciledRef.current = true;
-      void reconcileProgressionHistory(true);
-    }
-  }, [loading, reconcileProgressionHistory]);
+  // Disable automatic historical backfill/XP resurrection on every page load so clean Level 1 accounts
+  // never jump back to old pre-reset levels or emit unsolicited backfill notifications.
+  // Users can still invoke explicit post-reset reconciliation manually from History/Engagement Hub.
 
   const closeLevelUp = useCallback(() => {
     setShowLevelUp(false);

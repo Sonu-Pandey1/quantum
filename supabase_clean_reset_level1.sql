@@ -68,7 +68,8 @@ BEGIN
     - 'xpLocks'
     - 'activeSlumpNotice'
     - 'activeFocusSession'
-    - 'baselineLevel';
+    - 'baselineLevel'
+    || jsonb_build_object('resetEpoch', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
   IF p_reset_streak THEN
     v_kept_streak := 0;

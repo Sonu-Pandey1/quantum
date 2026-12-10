@@ -54,7 +54,7 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
   // Real-time Day Tracker (auto-refreshes every 30s & on window focus)
   const [currentDateStr, setCurrentDateStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [focusScope, setFocusScope] = useState<'today' | 'all'>('today');
-  const [pillarFilter, setPillarFilter] = useState<'All' | 'Sleep' | 'Health' | 'Study' | 'Finance' | 'Mind'>('All');
+  const [pillarFilter, setPillarFilter] = useState<'All' | 'Sleep' | 'Health' | 'Study' | 'Finance' | 'Mind' | 'Comms'>('All');
 
   useEffect(() => {
     const checkDay = () => {
@@ -107,13 +107,6 @@ export function EngagementHub({ onNavigateToRank }: { onNavigateToRank?: () => v
   const todayAttemptedSessions = todayLogs.length;
   const timetableListForCount = useMemo(() => {
     if (Array.isArray(settings?.timetable) && settings.timetable.length > 0) return settings.timetable;
-    try {
-      const localRaw = localStorage.getItem('quantum_timetable_default');
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
     return [];
   }, [settings?.timetable]);
   const todayTimetableTasksCount = timetableListForCount.filter((t: any) => {

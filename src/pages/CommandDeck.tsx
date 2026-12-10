@@ -805,11 +805,19 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
     async function loadActivityData() {
       const startDate = toDateStr(addDays(new Date(), -28));
       const startIso = new Date(Date.now() - 28 * 24 * 60 * 60 * 1000).toISOString();
+      const resetEpoch: string | null = state.settings?.resetEpoch || null;
+      const resetMs = resetEpoch && !isNaN(Date.parse(resetEpoch)) ? Date.parse(resetEpoch) : 0;
+      const effectiveStartIso = resetEpoch && resetMs > Date.parse(startIso) ? resetEpoch : startIso;
+      const resetDateStr = resetEpoch && !isNaN(resetMs) ? getLocalDateString(new Date(resetMs)) : null;
+      const effectiveStartDate = resetDateStr && resetDateStr > startDate ? resetDateStr : startDate;
 
       const localByDate: Record<string, { count: number; xp: number }> = {};
       readLocalActivityLogs(authUserId || uid).forEach(item => {
+        if (/^\[(Audit Backfill|Audit Trace|Audit Sync)\]/i.test(String(item.action_type || ''))) return;
+        const itemMs = item.created_at ? Date.parse(item.created_at) : 0;
+        if (resetMs > 0 && (!itemMs || itemMs < resetMs)) return;
         const d = item.created_at ? getLocalDateString(new Date(item.created_at)) : null;
-        if (d && d >= startDate) {
+        if (d && d >= effectiveStartDate) {
           if (!localByDate[d]) localByDate[d] = { count: 0, xp: 0 };
           localByDate[d].count += 1;
           localByDate[d].xp += Number(item.xp_earned || 0);
@@ -834,18 +842,18 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             .from('daily_activity')
             .select('date, activity_count, xp_earned')
             .eq('user_id', user.id)
-            .gte('date', startDate),
+            .gte('date', effectiveStartDate),
           supabase
             .from('activity_logs')
             .select('created_at, xp_earned, action_type')
             .eq('user_id', user.id)
-            .gte('created_at', startIso)
+            .gte('created_at', effectiveStartIso)
         ]);
 
         const dailyByDate: Record<string, { count: number; xp: number }> = {};
         if (dailyRows) {
           dailyRows.forEach((r: any) => {
-            if (r.date) {
+            if (r.date && r.date >= effectiveStartDate) {
               dailyByDate[r.date] = {
                 count: Number(r.activity_count || 0),
                 xp: Number(r.xp_earned || 0),
@@ -857,8 +865,9 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         const logsByDate: Record<string, { count: number; xp: number }> = {};
         if (logs) {
           logs.forEach((l: any) => {
+            if (/^\[(Audit Backfill|Audit Trace|Audit Sync)\]/i.test(String(l.action_type || ''))) return;
             const d = l.created_at ? getLocalDateString(new Date(l.created_at)) : null;
-            if (d) {
+            if (d && d >= effectiveStartDate) {
               if (!logsByDate[d]) logsByDate[d] = { count: 0, xp: 0 };
               logsByDate[d].count += 1;
               logsByDate[d].xp += Number(l.xp_earned || 0);
@@ -896,7 +905,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       window.removeEventListener('quantum_activity_updated', handleActivityRefresh);
       window.removeEventListener('quantum_execution_logs_updated', handleActivityRefresh);
     };
-  }, [authUserId, uid]);
+  }, [authUserId, uid, state.settings?.resetEpoch]);
 
   // ── Energy & Relax Mode ──────────────────────────────────────────────
   const [energyMode, setEnergyMode] = useState<EnergyMode>(() => {

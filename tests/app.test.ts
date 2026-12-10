@@ -2376,3 +2376,31 @@ describe('Whole-App Audit & Arise 2.0 Roadmap Contracts', () => {
     assert.ok(src.includes('quantum_notifications_history'));
   });
 });
+
+// ─── 14. Engine Start/End & Clean Level 1 Reset Contracts ────────────────────
+describe('Engine Start/End & Clean Level 1 Reset Contracts', () => {
+  test('EngineCard supports Next/Free Focus start, guards End Modal against auto-complete races, and blocks cloudSession resurrection', () => {
+    const engSrc = fs.readFileSync('src/components/EngineCard.tsx', 'utf8');
+    assert.ok(engSrc.includes('endedSessionStartsRef'), 'EngineCard must track ended startTimes to avoid re-hydrating ended cloud sessions');
+    assert.ok(engSrc.includes('showEndModalRef'), 'EngineCard must pause timer auto-complete while End Modal is open');
+    assert.ok(engSrc.includes('nextUncompletedTask'), 'EngineCard must allow starting next pending task instead of locking permanently');
+    assert.ok(engSrc.includes('handleDiscardSession'), 'EngineCard must allow discarding an accidental timer');
+    assert.ok(!engSrc.includes('if (!activeTask) return;'), 'handleComplete must resolve targetTask from session fallback even if activeTask drifts to null');
+  });
+
+  test('useProgression honors resetEpoch and disables unsolicited auto-reconcile backfill on page load', () => {
+    const progSrc = fs.readFileSync('src/hooks/useProgression.tsx', 'utf8');
+    assert.ok(progSrc.includes('isOnOrAfterResetEpoch'), 'Must filter pre-reset history rows cleanly');
+    assert.ok(progSrc.includes('resetEpoch: resetEpochIso'), 'resetProgression must persist resetEpoch');
+    assert.ok(progSrc.includes("supabase.rpc('reset_user_to_level_one'"), 'resetProgression should call clean SQL reset RPC');
+    assert.ok(!progSrc.includes('void reconcileProgressionHistory(true);'), 'Must not auto-run backfill XP resurrection on every page reload');
+  });
+
+  test('useEngagement & CommandDeck filter pre-resetEpoch and Audit Backfill noise', () => {
+    const engHookSrc = fs.readFileSync('src/hooks/useEngagement.tsx', 'utf8');
+    const deckSrc = fs.readFileSync('src/pages/CommandDeck.tsx', 'utf8');
+    assert.ok(engHookSrc.includes('resetEpoch'), 'useEngagement must clamp queries to resetEpoch');
+    assert.ok(engHookSrc.includes('(Audit Backfill|Audit Trace|Audit Sync)'), 'useEngagement must hide internal audit noise');
+    assert.ok(deckSrc.includes('state.settings?.resetEpoch'), 'CommandDeck activity heatmap must clamp to resetEpoch');
+  });
+});
