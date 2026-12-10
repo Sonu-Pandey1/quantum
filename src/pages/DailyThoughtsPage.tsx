@@ -143,7 +143,7 @@ export function DailyThoughtsPage({ onBack }: { onBack?: () => void }) {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 pb-28 md:pb-8 scrollbar-none">
+    <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 md:p-8 space-y-6 pb-32 md:pb-8 scrollbar-none">
       {/* ─── HEADER / NAVIGATION ─── */}
       <div className="glass-panel p-5 rounded-3xl border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">

@@ -95,7 +95,7 @@ export function Header({
   const lvlProgress = getLevelProgress(state.totalXp, state.baselineLevel || 0);
 
   return (
-    <header className="shrink-0 h-[72px] md:h-20 bg-[#0a0a0c]/85 md:bg-[#0a0a0c]/40 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-[90] sticky top-0 border-b border-white/5">
+    <header className="shrink-0 h-16 md:h-20 bg-[#0a0a0c]/85 md:bg-[#0a0a0c]/40 backdrop-blur-md flex items-center justify-between px-3 sm:px-4 md:px-8 z-[90] sticky top-0 border-b border-white/5">
       <div
         className="flex items-center space-x-2 md:space-x-3 cursor-pointer group"
         onClick={() => {
@@ -155,9 +155,10 @@ export function Header({
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
           }}
           title="Open AI Co-Pilot Command Bar (Ctrl + K)"
-          className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-primary/10 border border-primary/30 text-primary hover:bg-primary/20 transition-all cursor-pointer shadow-[0_0_12px_rgba(59,130,246,0.2)]"
+          className="flex items-center gap-1.5 px-2 sm:px-2.5 py-2 rounded-xl bg-primary/10 border border-primary/30 text-primary hover:bg-primary/20 transition-all cursor-pointer shadow-[0_0_12px_rgba(59,130,246,0.2)]"
         >
-          <Sparkles size={16} className="animate-pulse" />
+          <Sparkles size={15} className="animate-pulse" />
+          <span className="text-[10px] font-black uppercase tracking-wider sm:hidden">AI</span>
           <span className="hidden sm:inline text-[10px] font-black uppercase tracking-wider">AI Command</span>
         </button>
 
@@ -198,7 +199,7 @@ export function Header({
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[#0e1017]/95 backdrop-blur-xl border border-white/10 shadow-2xl p-3 z-[200] space-y-2.5">
+            <div className="fixed sm:absolute right-3 sm:right-0 top-[68px] sm:top-auto sm:mt-2 w-[calc(100vw-24px)] max-w-[360px] sm:w-96 rounded-2xl bg-[#0e1017]/95 backdrop-blur-xl border border-white/10 shadow-2xl p-3 z-[200] space-y-2.5">
               <div className="flex items-center justify-between border-b border-white/10 pb-2">
                 <div>
                   <h4 className="text-xs font-black uppercase tracking-wider text-white">System Event Log</h4>

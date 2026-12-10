@@ -584,7 +584,7 @@ How shall we optimize your path today? You can converse with me directly, compil
               className="h-full flex flex-col md:flex-row overflow-hidden"
             >
               {/* Chat Thread */}
-              <div className="flex-1 flex flex-col h-full overflow-hidden p-4 md:p-6 pb-28 md:pb-6">
+              <div className="flex-1 flex flex-col h-full overflow-hidden p-3.5 sm:p-5 md:p-6 pb-32 md:pb-6">
                 
                 {/* Scrolling Thread */}
                 <div className="flex-1 overflow-y-auto pr-1 space-y-4 scrollbar-thin scrollbar-thumb-white/5 scrollbar-track-transparent">

@@ -2678,6 +2678,13 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
 
   // ── Row 3: 7-Day Completion Bars & 28-Day Heatmap Data (Deduplicated Telemetry) ─
   const computeDayVelocity = (dStr: string, dayOfWeekNum: number) => {
+    const rawReset = state.settings?.resetEpoch;
+    const resetMs = rawReset && !isNaN(Date.parse(rawReset)) ? Date.parse(rawReset) : 0;
+    const resetDateStr = resetMs > 0 ? getLocalDateString(new Date(resetMs)) : null;
+    if (resetDateStr && dStr < resetDateStr) {
+      return { done: 0, total: 0, pct: 0, dbInfo: { count: 0, xp: 0 } };
+    }
+
     let done = 0;
     let total = 0;
 
@@ -2794,7 +2801,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
         details: `${done}/${total} protocols done${dbInfo.xp > 0 ? ` · +${dbInfo.xp} XP` : ''}`
       };
     });
-  }, [currentWeekDays, habits, habitLogs, timeline, allTodos, state.settings?.timetable, state.settings?.execution_logs, dbActivityMap, isRelaxMode, showAllInSurvival, authUserId, uid, todayStr]);
+  }, [currentWeekDays, habits, habitLogs, timeline, allTodos, state.settings?.timetable, state.settings?.execution_logs, state.settings?.resetEpoch, dbActivityMap, isRelaxMode, showAllInSurvival, authUserId, uid, todayStr]);
 
   const last28Days = useMemo(() => {
     const list: { dateStr: string; dayNum: number; shortDay: string; pct: number; done: number; total: number; dbXp: number; details: string }[] = [];
@@ -2815,7 +2822,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
       });
     }
     return list;
-  }, [habits, habitLogs, timeline, allTodos, state.settings?.timetable, state.settings?.execution_logs, dbActivityMap, isRelaxMode, showAllInSurvival, authUserId, uid, todayStr]);
+  }, [habits, habitLogs, timeline, allTodos, state.settings?.timetable, state.settings?.execution_logs, state.settings?.resetEpoch, dbActivityMap, isRelaxMode, showAllInSurvival, authUserId, uid, todayStr]);
 
   // Authoritative Streak Count (marked ONLY when qualifying >= 50% daily target / Daily Bonus)
   const actualStreak = state.streakCount || 0;
@@ -2832,7 +2839,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
   }, [habits, pillarFilter]);
 
   return (
-    <div className="flex-1 min-h-0 w-full overflow-y-auto mobile-scroll-touch p-4 md:p-8 space-y-6 pb-28 md:pb-8 scrollbar-none">
+    <div className="flex-1 min-h-0 w-full overflow-y-auto mobile-scroll-touch p-3.5 sm:p-6 md:p-8 space-y-5 md:space-y-6 pb-32 md:pb-8 scrollbar-none">
       {/* ─── TOP COMMAND BAR ─── */}
       <div className="glass-panel p-4 md:p-5 rounded-3xl border border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         {/* Left: Operator Rank, Level & Streak Shields */}
@@ -4141,7 +4148,7 @@ export function CommandDeck({ onNavigate }: CommandDeckProps) {
             </div>
 
             {/* Mass, Hydration, Sleep Controls */}
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {/* Body Mass */}
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1">
                 <div className="flex items-center justify-between text-[10px] font-bold uppercase text-textMuted">

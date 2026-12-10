@@ -294,13 +294,13 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
       {/* Desktop Sidebar / Mobile Floating Bar Wrapper */}
       <motion.aside
         className={cn(
-          'fixed z-[100] transition-all duration-500 ease-in-out',
-          'bottom-4 left-4 right-4 h-[72px] md:h-auto md:top-4 md:bottom-4 md:left-4 md:w-16',
-          'bg-[#0a0a0c]/80 backdrop-blur-3xl border border-white/10 rounded-[28px] md:rounded-[24px] shadow-2xl px-2 md:px-0 md:py-8',
+          'fixed z-[100] transition-all duration-500 ease-in-out overflow-hidden',
+          'bottom-3 left-3 right-3 h-[68px] md:h-auto md:top-4 md:bottom-4 md:left-4 md:w-16 md:overflow-visible',
+          'bg-[#0a0a0c]/92 backdrop-blur-3xl border border-white/10 rounded-[24px] shadow-2xl px-1.5 md:px-0 md:py-8',
           'flex md:flex-col items-center shadow-[0_20px_50px_rgba(0,0,0,0.5)]'
         )}
       >
-        <nav className="flex md:flex-col items-center justify-around md:justify-start w-full flex-1 md:space-y-2 md:overflow-y-auto md:scrollbar-none">
+        <nav className="flex md:flex-col items-center justify-around md:justify-start w-full h-full flex-1 md:space-y-2 md:overflow-y-auto md:scrollbar-none overflow-hidden">
           {/* Main Navigation (Desktop) */}
           <div className="hidden md:flex flex-col items-center space-y-4 w-full px-2">
             {navItems.map((item) => {
@@ -334,7 +334,7 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
           </div>
           {/* Mobile Navigation (Bottom Bar) */}
           <div className="flex md:hidden w-full items-center h-full overflow-hidden">
-            <div className="flex-1 flex items-center px-4 h-full overflow-x-auto no-scrollbar space-x-1 scroll-smooth">
+            <div className="flex-1 flex items-center pl-2 pr-2 h-full overflow-x-auto no-scrollbar space-x-1 scroll-smooth">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = item.matches.includes(currentView);
@@ -343,31 +343,33 @@ export function Sidebar({ currentView, onViewChange, isPortfolioMode, onTogglePo
                     key={item.id}
                     onClick={() => { audio.playClick(); onViewChange(item.id); }}
                     className={cn(
-                      'relative flex flex-col items-center justify-center transition-all duration-300 rounded-xl min-w-[75px] h-14 shrink-0',
+                      'relative flex flex-col items-center justify-center transition-all duration-300 rounded-xl min-w-[66px] px-1.5 h-13 shrink-0',
                       isActive ? 'text-primary' : 'text-textMuted'
                     )}
                   >
                     {isActive && (
                       <motion.div layoutId="mobile-active" className="absolute inset-0 bg-primary/10 rounded-xl border border-primary/20" />
                     )}
-                    <Icon size={22} className={cn('relative z-10 transition-all', isActive && 'drop-shadow-[0_0_8px_rgba(59,130,246,0.5)]')} />
-                    <span className="relative z-10 text-[9px] uppercase tracking-tighter font-black mt-1 whitespace-nowrap">{item.label}</span>
+                    <Icon size={20} className={cn('relative z-10 transition-all', isActive && 'drop-shadow-[0_0_8px_rgba(59,130,246,0.5)]')} />
+                    <span className="relative z-10 text-[9px] uppercase tracking-tighter font-black mt-0.5 whitespace-nowrap">{item.label}</span>
                   </button>
                 );
               })}
-              <div className="min-w-[10px] h-1 shrink-0" /> {/* Spacer */}
+              <div className="min-w-[8px] h-1 shrink-0" />
             </div>
 
-            {/* Fixed Menu Button on Right */}
-            <div className="shrink-0 h-full flex items-center px-4 bg-white/5 backdrop-blur-xl border-l border-white/10 rounded-r-[28px]">
+            {/* Fixed Opaque Masked Menu Button on Right (never overlaps scrolled tab text) */}
+            <div className="shrink-0 h-full flex items-center pl-2.5 pr-2 bg-[#0b0c12] border-l border-white/15 shadow-[-14px_0_20px_rgba(10,10,12,0.95)] rounded-r-[24px] z-10">
               <button
+                type="button"
+                aria-label="Open navigation menu"
                 onClick={() => { audio.playClick(); setIsMobileMenuOpen(true); }}
-                className="relative flex flex-col items-center justify-center min-w-[60px] h-12"
+                className="relative flex flex-col items-center justify-center w-11 h-11"
               >
                 <div className="w-10 h-10 rounded-2xl bg-primary/20 flex items-center justify-center border border-primary/30 shadow-[0_0_20px_rgba(59,130,246,0.2)]">
-                  <Menu size={20} className="text-primary" />
+                  <Menu size={19} className="text-primary" />
                 </div>
-                <div className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-[#0a0a0c] shadow-lg shadow-emerald-500/20" />
+                <div className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-[#0a0a0c] shadow-lg shadow-emerald-500/20" />
               </button>
             </div>
           </div>

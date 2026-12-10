@@ -364,6 +364,51 @@ export function ProgressionProvider({ children }: { children: ReactNode }) {
           execution_logs: mergedLogs,
         };
         try {
+          // Cross-device clean reset enforcement: if a newer resetEpoch arrived from Supabase,
+          // scrub stale pre-reset localStorage caches on this device so phone & desktop stay 100% consistent.
+          const seenEpochKey = `quantum_applied_reset_epoch_${user.id}`;
+          const lastAppliedEpoch = localStorage.getItem(seenEpochKey);
+          if (resetEpoch && lastAppliedEpoch !== resetEpoch) {
+            const resetMsEpoch = Date.parse(resetEpoch);
+            const resetDateOnly = !isNaN(resetMsEpoch) ? getLocalDateString(new Date(resetMsEpoch)) : null;
+            for (let li = localStorage.length - 1; li >= 0; li--) {
+              const lk = localStorage.key(li);
+              if (!lk) continue;
+              if (
+                (lk.startsWith(`quantum_exec_${user.id}_`) || lk.startsWith(`quantum_daily_completions_${user.id}_`)) &&
+                resetDateOnly
+              ) {
+                const suffixDate = lk.slice(-10);
+                if (/^\d{4}-\d{2}-\d{2}$/.test(suffixDate) && suffixDate < resetDateOnly) {
+                  localStorage.removeItem(lk);
+                } else if (dbTotalXp === 0) {
+                  localStorage.removeItem(lk);
+                }
+              }
+            }
+            if (dbTotalXp === 0) {
+              localStorage.removeItem(`quantum_pulse_logs_${user.id}`);
+              localStorage.removeItem(`quantum_pulse_xplocks_${user.id}`);
+              localStorage.removeItem(`quantum_local_activity_${user.id}`);
+              localStorage.removeItem(`quantum_active_session_${user.id}`);
+            } else {
+              try {
+                const rawAct = localStorage.getItem(`quantum_local_activity_${user.id}`);
+                if (rawAct && !isNaN(resetMsEpoch)) {
+                  const arr = JSON.parse(rawAct);
+                  if (Array.isArray(arr)) {
+                    const filteredAct = arr.filter((it: any) => {
+                      const ms = it?.created_at ? Date.parse(it.created_at) : 0;
+                      return ms >= resetMsEpoch;
+                    });
+                    localStorage.setItem(`quantum_local_activity_${user.id}`, JSON.stringify(filteredAct));
+                  }
+                }
+              } catch {}
+            }
+            localStorage.setItem(seenEpochKey, resetEpoch);
+          }
+
           if (resetEpoch && dbTotalXp === 0) {
             const progSnap = JSON.stringify({
               totalXp: 0,

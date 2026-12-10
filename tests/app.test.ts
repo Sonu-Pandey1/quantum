@@ -2628,4 +2628,14 @@ describe('Sensei Daily Loop, Explicit Habit Links, Workout History & AI Proxy', 
     assert.ok(onboardingSrc.includes('Step 1 of 3 · Identity &amp; Track') && onboardingSrc.includes('configureBodyMetrics'));
     assert.ok(aiProxySrc.includes('process.env.GEMINI_API_KEY') && aiServiceSrc.includes("fetch('/api/ai'"));
   });
+
+  test('Mobile overlap fixes & cross-device resetEpoch localStorage scrub are enforced', () => {
+    const deckSrc = fs.readFileSync('src/pages/CommandDeck.tsx', 'utf8');
+    const progSrc = fs.readFileSync('src/hooks/useProgression.tsx', 'utf8');
+    const barSrc = fs.readFileSync('src/components/AICommandBar.tsx', 'utf8');
+
+    assert.ok(deckSrc.includes('if (resetDateStr && dStr < resetDateStr)'), 'computeDayVelocity must block pre-reset dates on all devices');
+    assert.ok(progSrc.includes('quantum_applied_reset_epoch_'), 'useProgression must auto-scrub pre-reset device caches when resetEpoch arrives');
+    assert.ok(barSrc.includes('hidden md:flex fixed bottom-7 right-7'), 'Floating AI FAB must hide on mobile so it never overlaps bottom navbar or Bio-Readiness');
+  });
 });

@@ -151,13 +151,13 @@ export function AICommandBar() {
 
   return (
     <>
-      {/* Persistent Floating AI Button (FAB) positioned safely above mobile navigation */}
+      {/* Persistent Floating AI Button (FAB) — Desktop/Tablet only; mobile uses sticky Header AI button cleanly without blocking bottom nav */}
       <motion.button
         whileHover={{ scale: 1.08 }}
         whileTap={{ scale: 0.92 }}
         onClick={() => { audio.playClick(); setIsOpen(true); }}
         title="Open AI Command Bar (Ctrl + K)"
-        className="fixed bottom-24 md:bottom-7 right-5 md:right-7 z-[90] px-4 py-3 md:py-3.5 rounded-2xl bg-gradient-to-r from-primary via-blue-600 to-purple-600 text-white shadow-[0_0_30px_rgba(59,130,246,0.45)] border border-white/20 flex items-center justify-center gap-2 group cursor-pointer backdrop-blur-xl"
+        className="hidden md:flex fixed bottom-7 right-7 z-[90] px-4 py-3.5 rounded-2xl bg-gradient-to-r from-primary via-blue-600 to-purple-600 text-white shadow-[0_0_30px_rgba(59,130,246,0.45)] border border-white/20 items-center justify-center gap-2 group cursor-pointer backdrop-blur-xl"
       >
         <Sparkles size={18} className="animate-spin-slow group-hover:rotate-12 transition-transform text-amber-300" />
         <span className="text-xs font-black uppercase tracking-wider pr-0.5">Tell AI</span>

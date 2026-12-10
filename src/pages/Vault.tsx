@@ -385,7 +385,7 @@ export function Vault() {
   const multiplier = (1 + (level.Finance * 0.1)).toFixed(1);
 
   return (
-    <div className="flex-1 h-full flex flex-col p-4 md:p-8 overflow-y-auto scrollbar-none bg-background/50 space-y-6 pb-28 md:pb-8">
+    <div className="flex-1 h-full flex flex-col p-3.5 sm:p-6 md:p-8 overflow-y-auto scrollbar-none bg-background/50 space-y-6 pb-32 md:pb-8">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center space-x-4">
